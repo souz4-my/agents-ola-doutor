@@ -5,7 +5,7 @@ import path from 'node:path';
 
 // Sempre fora, mesmo que a config não diga: dependências, builds, binários e segredos.
 export const ALWAYS_EXCLUDE = [
-  '.git/**', 'node_modules/**', '**/node_modules/**', '.kb/prompts/**', '.kb/state/**',
+  '.git/**', 'node_modules/**', '**/node_modules/**', '.kb/**',
   'build/**', '**/build/**', 'dist/**', '**/dist/**', '.dart_tool/**', '**/.dart_tool/**',
   'ios/Pods/**', '**/Pods/**', '.gradle/**', '**/.gradle/**', '.expo/**', 'coverage/**',
   '**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks',

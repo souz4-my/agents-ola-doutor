@@ -32,6 +32,7 @@ const DISCOVERY = {
   ],
 };
 let noQuestions = false;
+let failModule = null; // nome de um módulo cujo doc a API simulada recusa
 
 function makeRepo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-'));
@@ -65,12 +66,17 @@ async function kb(root, args, env = {}) {
 function anthropic(j, res) {
   calls.push(j);
   const prompt = j.messages[0].content;
+  if (failModule && prompt.includes(`Módulo: **${failModule}**`)) { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":{"message":"falha simulada"}}'); return; }
   let text;
   if (/engenheiro de software sênior mapeando/.test(j.system)) text = '```json\n' + JSON.stringify(noQuestions ? { ...DISCOVERY, questions: [] } : DISCOVERY) + '\n```';
   else if (/fecha a configuração/.test(j.system)) {
     const open = /\(sem resposta\)/.test(prompt) ? [{ id: 'Q2', question: 'Quais dados de saúde o app mostra?', assumed: 'nome e histórico' }] : [];
     text = JSON.stringify({ ...DISCOVERY, glossary: [{ termo: 'Consulta', significado: 'atendimento marcado', no_codigo: 'agendamento' }], lgpd: [{ dado: 'nome do paciente', onde: ['pacientes'], cuidado: 'não logar' }], legacy: [], notes: [], open_questions: open });
-  } else { const name = (prompt.match(/Módulo: \*\*(.+?)\*\*/) || [])[1]; text = `# ${name}\n\n## Propósito\nDoc de teste.\n`; }
+  } else if (/agente de código que vai começar uma demanda/.test(j.system)) {
+    text = JSON.stringify({ modulos: ['agendamento'], arquivos: ['src/features/agendamento/regras.ts'], pastas: ['src/features/agendamento'], abordagem: 'Mudar a regra de antecedência.', docs_usados: ['docs/kb/modules/agendamento.md'], o_que_faltou_na_base: ['onde fica a tela de confirmação'], confianca: 'media' });
+  } else if (/avalia se a base de conhecimento/.test(j.system)) text = '# Demanda de teste\n\n## O que a demanda fez\nMudou a regra.\n';
+  else if (/visão geral da base de conhecimento/.test(j.system)) text = '# Visão geral\n\n## O produto\nApp de teste.\n';
+  else { const name = (prompt.match(/Módulo: \*\*(.+?)\*\*/) || [])[1]; text = `# ${name}\n\n## Propósito\nDoc de teste.\n`; }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 5 }, model: j.model }));
 }
@@ -263,7 +269,7 @@ test('assíncrono pelo próprio repo: start --send git → colega responde na br
   const touched = execFileSync('git', ['--git-dir', remote, 'diff', '--name-only', 'main', 'kb/inicial'], { encoding: 'utf8' }).trim().split('\n');
   assert.ok(touched.every((f) => /^(\.kb\/|docs\/kb\/|\.claude\/rules\/kb-)/.test(f)), `só arquivos do kb entram nos commits: ${touched.join(', ')}`);
   const log = execFileSync('git', ['--git-dir', remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
-  assert.match(log, /^kb: base de conhecimento \(3 módulos\)\nresponde Q1\nkb: 2 perguntas/);
+  assert.match(log, /^kb: fim da execução \S+ \(resume\)\nkb: base de conhecimento \(3 módulos\)\nkb: visão geral\n(kb: doc do módulo \w+\n){3}kb: início da execução \S+ \(resume\)\nresponde Q1\nkb: fim da execução \S+ \(start\)\nkb: 2 perguntas[^\n]*\nkb: início da execução \S+ \(start\)/);
 });
 
 test('start --send git recusa se houver mudanças fora do kb', async () => {
@@ -297,4 +303,130 @@ test('dry-run grava o prompt e não chama a API', async () => {
   assert.match(out, /prompt gravado em/);
   assert.equal(calls.length, before);
   assert.ok(fs.readdirSync(path.join(r.root, '.kb/prompts')).some((f) => f.includes('discover')));
+});
+
+
+// ---------- auditoria, visão geral, demanda mais recente, retomada e Claude Code ----------
+
+function withRemoteAndMerge() {
+  const r = makeRepo();
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-remote-'));
+  tmp.push(remote);
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  r.sh('remote', 'set-url', 'origin', remote);
+  r.sh('branch', '-M', 'main');
+  // Uma demanda de verdade: branch, dois arquivos, merge com a mensagem do GitHub.
+  r.sh('checkout', '-qb', 'feat/antecedencia');
+  r.write('src/features/agendamento/regras.ts', 'export const ANTECEDENCIA_MINIMA_HORAS = 48;\n');
+  r.write('src/features/agendamento/ConfirmacaoScreen.tsx', 'export function ConfirmacaoScreen() { return null; }\n');
+  r.commit('feat(agenda): antecedência de 48h');
+  r.sh('checkout', '-q', 'main');
+  r.sh('-c', 'user.email=t@t', '-c', 'user.name=t', 'merge', '--no-ff', '-q', '-m', 'Merge pull request #7 from souz4-my/feat/antecedencia\n\nAntecedência mínima de 48h para marcar consulta', 'feat/antecedencia');
+  r.sh('push', '-q', '-u', 'origin', 'main');
+  r.sh('remote', 'set-head', 'origin', 'main');
+  r.sh('config', 'user.name', 'Yuri');
+  r.sh('config', 'user.email', 'y@y');
+  return { ...r, remote, show: (ref) => execFileSync('git', ['--git-dir', remote, 'show', ref], { encoding: 'utf8' }) };
+}
+
+test('auditoria com push no início e no fim, visão geral, padrões e a demanda mais recente', async () => {
+  const r = withRemoteAndMerge();
+  await kb(r.root, ['start', '--send', 'git']);
+  const audit1 = r.show('kb/inicial:docs/kb/AUDIT.md');
+  assert.match(audit1, /\*\*Comando exato:\*\* `kb start --send git --root /);
+  assert.match(audit1, /git user\.name `Yuri`/);
+  assert.match(audit1, /\| --send \| `git` \|/);
+  assert.match(audit1, /\| src\/ \| \d+ \|/, 'pastas da raiz varridas');
+  assert.match(audit1, /### Estrutura de pastas/);
+  assert.match(audit1, /ANTHROPIC_API_KEY \| `definida \(valor não registrado\)`/);
+  const log1 = execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
+  assert.match(log1, /kb: início da execução \S+ \(start\)/, 'push logo no início');
+  const q = r.show('kb/inicial:.kb/perguntas.md');
+  assert.match(q, /## Como responder/);
+  assert.match(q, /## Para /);
+
+  calls = [];
+  const out = await kb(r.root, ['resume', '--push']);
+  assert.match(out, /Demanda mais recente: Antecedência mínima de 48h para marcar consulta/);
+  assert.match(calls.find((c) => /Módulo: \*\*Agendamento\*\*/.test(c.messages[0].content)).system, /## Padrões de código[\s\S]*## Como fazer uma mudança aqui/);
+  const pred = calls.find((c) => /agente de código que vai começar uma demanda/.test(c.system)).messages[0].content;
+  assert.doesNotMatch(pred, /ConfirmacaoScreen/, 'a previsão às cegas não vê os arquivos da demanda');
+  assert.match(pred, /docs\/kb\/modules\/agendamento\.md/);
+  const tree = execFileSync('git', ['--git-dir', r.remote, 'ls-tree', '-r', '--name-only', 'kb/inicial'], { encoding: 'utf8' });
+  assert.match(tree, /docs\/kb\/visao-geral\.md/);
+  const dem = tree.match(/docs\/kb\/demandas\/([^/]+)\/pontuacao\.json/)[1];
+  for (const f of ['previsao.json', 'contexto.md', 'analise.md']) assert.match(tree, new RegExp(`docs/kb/demandas/${dem}/${f.replace('.', '\\.')}`));
+  const sc = JSON.parse(r.show(`kb/inicial:docs/kb/demandas/${dem}/pontuacao.json`));
+  assert.equal(sc.arquivos_reais, 2);
+  assert.equal(sc.acerto_modulos, 100);
+  assert.equal(sc.acerto_pasta, 100);
+  assert.equal(sc.acerto_arquivo, 50);
+  assert.equal(sc.nota, 90);
+  assert.match(r.show(`kb/inicial:docs/kb/demandas/${dem}/contexto.md`), /PR #7/);
+  const audit2 = r.show('kb/inicial:docs/kb/AUDIT.md');
+  assert.match(audit2, /\| \S+ \| `kb resume --push --root [^`]+` \| Yuri/);
+  assert.match(audit2, /\| \S+ \| `kb start --send git --root [^`]+` \| Yuri/);
+  assert.match(audit2, /### Demandas analisadas[\s\S]*\| 90 \|/);
+  assert.match(audit2, /### Commits e pushes desta execução[\s\S]*push para origin\/kb\/inicial · ok/);
+  assert.match(audit2, /\*\*Situação:\*\* concluída/);
+  const index = r.show('kb/inicial:docs/kb/INDEX.md');
+  assert.match(index, /\[visão geral\]\(visao-geral\.md\)/);
+  assert.match(index, /## Demandas usadas para testar a base/);
+  const log2 = execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
+  assert.match(log2, /kb: doc do módulo Agendamento/);
+  const touched = execFileSync('git', ['--git-dir', r.remote, 'diff', '--name-only', 'main', 'kb/inicial'], { encoding: 'utf8' }).trim().split('\n');
+  assert.ok(touched.every((f) => /^(\.kb\/|docs\/kb\/|\.claude\/rules\/kb-)/.test(f)), touched.join(', '));
+  for (const f of touched.filter((x) => x.startsWith('.kb/audit/'))) assert.doesNotMatch(r.show(`kb/inicial:${f}`), /"teste"|gh-teste/, 'nenhuma chave na auditoria');
+
+  // Rodar de novo não refaz a mesma demanda.
+  const again = await kb(r.root, ['demand']);
+  assert.match(again, /já analisada: nota 90/);
+});
+
+test('falha no meio fica na auditoria e no remoto; o resume seguinte continua do que falta', async () => {
+  const r = withRemoteAndMerge();
+  await kb(r.root, ['start', '--send', 'git']);
+  failModule = 'Pacientes';
+  await assert.rejects(kb(r.root, ['resume', '--push']));
+  failModule = null;
+  const audit = r.show('kb/inicial:docs/kb/AUDIT.md');
+  assert.match(audit, /\*\*Situação:\*\* falhou \(API 400/);
+  assert.match(execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' }), /kb: execução \S+ falhou\n(.*\n)*kb: doc do módulo Agendamento/);
+  calls = [];
+  await kb(r.root, ['resume', '--push']);
+  const synth = calls.filter((c) => /Módulo: \*\*/.test(c.messages[0].content)).map((c) => c.messages[0].content.match(/Módulo: \*\*(.+?)\*\*/)[1]);
+  assert.deepEqual(synth, ['Pacientes', 'Compartilhado'], 'Agendamento já estava pronto e não foi refeito');
+  assert.match(r.show('kb/inicial:docs/kb/AUDIT.md'), /\*\*Situação:\*\* concluída/);
+});
+
+test('sem chave da API, usa o login do Claude Code (claude -p sem ferramentas)', async () => {
+  const r = withRemoteAndMerge();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-claude-'));
+  tmp.push(dir);
+  const fake = path.join(dir, 'claude.mjs');
+  // Simula o `claude -p`: lê o prompt da entrada, o system dos argumentos e repassa à API simulada.
+  fs.writeFileSync(fake, `import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(path.join(dir, 'args.log'))}, JSON.stringify({ args: args.filter((a, i) => args[i - 1] !== '--system-prompt'), cwd: process.cwd() }) + '\\n');
+const system = args[args.indexOf('--system-prompt') + 1];
+const prompt = fs.readFileSync(0, 'utf8');
+const res = await fetch(process.env.KB_API_URL, { method: 'POST', body: JSON.stringify({ model: 'x', system, messages: [{ role: 'user', content: prompt }] }) });
+const j = await res.json();
+console.log(JSON.stringify({ type: 'result', is_error: false, result: j.content[0].text, usage: { input_tokens: 7, output_tokens: 3 }, total_cost_usd: 0.002 }));
+`);
+  const bin = path.join(dir, 'claude');
+  fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+  noQuestions = true;
+  try { await kb(r.root, ['start', '--send', 'git'], { ANTHROPIC_API_KEY: '', KB_CLAUDE_BIN: bin }); }
+  finally { noQuestions = false; }
+  const runs = fs.readFileSync(path.join(dir, 'args.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(runs.length >= 5, 'descoberta, confirmação, módulos, visão geral e demanda');
+  for (const c of runs) {
+    assert.deepEqual(c.args.slice(0, 5), ['-p', '--output-format', 'json', '--tools', '']);
+    assert.notEqual(fs.realpathSync(c.cwd), fs.realpathSync(r.root), 'roda fora do repositório');
+  }
+  const audit = r.show('kb/inicial:docs/kb/AUDIT.md');
+  assert.match(audit, /ANTHROPIC_API_KEY \| `não definida`/);
+  assert.match(audit, /custo informado US\$ 0\.0\d/);
+  assert.match(r.show('kb/inicial:docs/kb/modules/agendamento.md'), /gerado_por: "claude-code \(modelo padrão do login\)"/);
 });

@@ -4,10 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { noteGit } from './audit.mjs';
 
 export const DEFAULT_BRANCH = 'kb/inicial';
 // Tudo o que o kb escreve no repositório do app.
-export const KB_PATHS = ['.kb/config.json', '.kb/perguntas.md', '.kb/descoberta.json', '.kb/pendente.json', 'docs/kb', '.claude/rules'];
+export const KB_PATHS = ['.kb/config.json', '.kb/perguntas.md', '.kb/descoberta.json', '.kb/pendente.json', '.kb/audit', 'docs/kb', '.claude/rules'];
 
 function git(root, args, opts = {}) {
   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
@@ -41,13 +42,18 @@ export function commitAndPush(root, { branch = DEFAULT_BRANCH, message, push = t
   if (staged) {
     git(root, ['-c', 'user.name=' + (process.env.KB_GIT_NAME || gitName(root) || 'kb'), '-c', 'user.email=' + (process.env.KB_GIT_EMAIL || gitEmail(root) || 'kb@localhost'), 'commit', '-q', '-m', message]);
     sha = git(root, ['rev-parse', '--short=12', 'HEAD']);
+    noteGit(`commit ${sha} "${message}"`, true);
   }
   if (push) {
-    try { git(root, ['push', '-q', '-u', 'origin', branch]); }
+    try { git(root, ['push', '-q', '-u', 'origin', branch]); noteGit(`push para origin/${branch}`, true); }
     catch {
       // Alguém mexeu na branch enquanto isso (ex.: respondeu mais perguntas): traz por cima e tenta de novo.
-      try { git(root, ['pull', '-q', '--rebase', 'origin', branch]); git(root, ['push', '-q', '-u', 'origin', branch]); }
-      catch (e) { throw new Error(`Commit feito, mas o push falhou (${(e.stderr || e.message).toString().trim().split('\n').pop()}). Rode \`git push -u origin ${branch}\` à mão.`); }
+      try { git(root, ['pull', '-q', '--rebase', 'origin', branch]); git(root, ['push', '-q', '-u', 'origin', branch]); noteGit(`push para origin/${branch} (depois de trazer a branch remota)`, true); }
+      catch (e) {
+        const why = (e.stderr || e.message).toString().trim().split('\n').pop();
+        noteGit(`push para origin/${branch}`, false, why);
+        throw new Error(`Commit feito, mas o push falhou (${why}). Rode \`git push -u origin ${branch}\` à mão.`);
+      }
     }
   }
   return sha;

@@ -11,6 +11,7 @@ import { walk, readText, writeFile, writeJSON, matchAny } from '../lib/fsutil.mj
 import { paths, loadConfig, moduleOf, readFrontMatter } from '../lib/config.mjs';
 import { TEST_GLOBS, E2E_GLOBS } from '../lib/facts.mjs';
 import { headCommit } from '../lib/git.mjs';
+import { listDemands } from './demand.mjs';
 
 const CODE_EXT = /\.(m?[jt]sx?|cjs|dart|kt|kts|java|swift|py|go|rb|php|cs|vue|svelte)$/;
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.dart', '/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
@@ -217,13 +218,24 @@ o código é a verdade.
 |---|---|---|---|
 ${rows.join('\n')}
 
-## Mapas gerados (sem IA, sempre atuais)
+${fs.existsSync(path.join(p.docs, 'visao-geral.md')) ? `**Antes de qualquer demanda, leia a [visão geral](visao-geral.md)**: stack, comandos, arquitetura, funcionalidades,
+padrões do repositório e o caminho típico de uma mudança.
+
+` : ''}## Mapas gerados (sem IA, sempre atuais)
 
 - [Mapa do repositório](generated/repo-map.md): módulos, tamanho e dependências
 - [Telas e rotas](generated/telas.md)
 - [Testes por módulo](generated/testes-map.md)
 
-${(cfg.openQuestions || []).length ? `## Perguntas em aberto\n\nA base foi montada com estas suposições até alguém responder (em \`.kb/perguntas.md\` ou na issue). Depois, rode \`kb resume --all\` de novo.\n\n${cfg.openQuestions.map((q) => `- **${q.id}** ${q.question}${q.assumed ? ` — _suposto:_ ${q.assumed}` : ''}`).join('\n')}\n\n` : ''}## Domínio
+${(cfg.openQuestions || []).length ? `## Perguntas em aberto\n\nA base foi montada com estas suposições até alguém responder (em \`.kb/perguntas.md\` ou na issue). Depois, rode \`kb resume --all\` de novo.\n\n${cfg.openQuestions.map((q) => `- **${q.id}** ${q.question}${q.assumed ? ` — _suposto:_ ${q.assumed}` : ''}`).join('\n')}\n\n` : ''}${(() => { const ds = listDemands(p.root); return ds.length ? `## Demandas usadas para testar a base
+
+Cada uma foi prevista às cegas só com esta base e comparada com o que o merge mudou ([como ler a nota](AUDIT.md)).
+
+| Demanda | Nota | Análise |
+|---|---|---|
+${ds.slice().reverse().map((d) => `| ${d.titulo || d.id} (\`${d.commit || ''}\`) | ${d.nota ?? '—'} | ${d.analise ? `[análise](${d.analise})` : '—'} |`).join('\n')}
+
+` : ''; })()}## Domínio
 
 ${domainDocs.map((f) => `- [${f.replace(/\.md$/, '')}](domain/${f})`).join('\n') || '- (ainda vazio: glossário e LGPD são criados no `kb resume`)'}
 `;

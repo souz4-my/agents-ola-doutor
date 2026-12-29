@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readText, readJSON, writeFile } from '../lib/fsutil.mjs';
 import { paths, loadConfig, isSensitive, readFrontMatter, writeFrontMatter } from '../lib/config.mjs';
-import { ask, DryRun } from '../lib/claude.mjs';
+import { ask, DryRun, modelLabel } from '../lib/claude.mjs';
+import { note } from '../lib/audit.mjs';
 import { redact } from '../lib/redact.mjs';
 import { headCommit } from '../lib/git.mjs';
 
@@ -30,6 +31,11 @@ Seções, nesta ordem:
 ## Como funciona         (fluxo principal, estados, chamadas a API/serviços)
 ## Regras de negócio     (lista; cada regra com o arquivo onde está)
 ## Dependências          (usa / é usado por, e o que quebra se mudar)
+## Padrões de código     (como o código deste módulo é escrito: organização das pastas, componentes, estado,
+                          chamadas de API e GraphQL, tratamento de erro, nomes; cite um arquivo que sirva de exemplo
+                          para copiar e diga o que não copiar)
+## Como fazer uma mudança aqui (passo a passo para uma demanda típica neste módulo: que arquivos criar ou mudar,
+                          em que ordem, que testes escrever e que comando rodar para conferir)
 ## Dados sensíveis       (que categorias de dado passam aqui e o cuidado necessário; "nenhum identificado" se for o caso)
 ## Como testar           (testes existentes, fluxos e2e, o que falta cobrir, como rodar)
 ## Armadilhas            (o que um agente erraria aqui; legado a não copiar)
@@ -65,7 +71,7 @@ function domainContext(p) {
     .map((f) => `\n### docs/kb/domain/${f}\n${fs.readFileSync(path.join(p.domain, f), 'utf8').slice(0, 12_000)}`).join('\n');
 }
 
-export async function synthesize(root, { modules: only, log = console.log, onlyMissing = false } = {}) {
+export async function synthesize(root, { modules: only, log = console.log, onlyMissing = false, onModule } = {}) {
   const p = paths(root);
   const cfg = loadConfig(root);
   if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` e `kb resume` primeiro.');
@@ -124,12 +130,14 @@ ${skipped.length ? `\nArquivos que não couberam ou foram excluídos (não inven
       donos: existing?.meta.donos || mod?.owners || [],
       source_commit: commit,
       gerado_em: new Date().toISOString().slice(0, 10),
-      gerado_por: process.env.KB_MODEL || 'claude-sonnet-5-5',
+      gerado_por: modelLabel(),
       revisado: false,
       score: null,
     };
     writeFile(docPath, writeFrontMatter(meta) + '\n' + body + '\n');
     log(`- ${info.name}: doc ${existing ? 'atualizado' : 'criado'}${hits ? ` (${hits} trecho(s) mascarado(s))` : ''}.`);
+    note(`doc do módulo ${info.name} ${existing ? 'atualizado' : 'criado'} (${info.files.length} arquivos${skipped.length ? `, ${skipped.length} de fora por tamanho ou sensibilidade` : ''})`);
+    if (onModule) onModule(info); // ex.: commit e push a cada módulo, para a execução poder ser retomada e acompanhada
   }
   return results;
 }

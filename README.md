@@ -16,6 +16,9 @@ Por isso a base tem três camadas, todas versionadas dentro do próprio reposit�
 | Mapas | `docs/kb/generated/` | o `kb map`, sem IA | a cada merge, sozinho |
 | Módulos | `docs/kb/modules/<modulo>.md` | a IA escreve o rascunho, uma pessoa revisa | a cada merge que toca o módulo, via PR |
 | Domínio | `docs/kb/domain/` (glossário, LGPD, decisões) | o time, com rascunho inicial da IA | à mão |
+| Visão geral | `docs/kb/visao-geral.md` | a IA, a partir dos docs dos módulos (sem código) | a cada `resume` |
+| Teste da base | `docs/kb/demandas/<data>-<sha>/` | a IA e o kb, com o último merge | a cada `resume` (ou `kb demand`) |
+| Auditoria | `docs/kb/AUDIT.md` e `.kb/audit/` | o kb, sem IA | a cada execução |
 
 Os agentes chegam até ela por três caminhos: o `CLAUDE.md` aponta para `docs/kb/INDEX.md`; as regras em
 `.claude/rules/kb-<modulo>.md` carregam sozinhas quando o agente mexe nos arquivos daquele módulo; e os subagentes de
@@ -64,7 +67,10 @@ O que vai para a API em cada etapa:
 | confirmação (`resume`) | fecha `.kb/config.json`, rascunha glossário e LGPD | a proposta e as respostas (redigidas) |
 | mapas (`resume`, `map`) | `docs/kb/generated/`, `INDEX.md`, `.claude/rules/kb-*.md` | nada |
 | docs (`resume`, `synthesize`) | um doc por módulo | o código do módulo, redigido (ver Segurança) |
+| visão geral (`resume`, `overview`) | `docs/kb/visao-geral.md` | a config, o mapa e os docs dos módulos. **Nenhum código.** |
+| demanda (`resume`, `demand`) | previsão às cegas e análise do último merge | 1º pedido: só a base e o título do PR. 2º: a base, os commits e o diff do merge, redigido |
 | `check` | docs desatualizados ou faltando | nada |
+| auditoria (sempre) | `docs/kb/AUDIT.md`, `.kb/audit/` | nada |
 
 Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`), e `kb status` diz onde o repo está.
 
@@ -82,27 +88,91 @@ Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`),
 
 ## Base inicial pelo terminal (na máquina de um dev da MySmartClinic)
 
-Pré-requisitos: Node 20 ou mais novo, git com acesso de escrita ao repositório do app (por exemplo `gh auth login`)
-e a chave da API da Anthropic da empresa. Não há dependências para instalar.
+Pré-requisitos: Node 20 ou mais novo e git com acesso de escrita ao repositório do app (por exemplo `gh auth login`).
+Para a IA, um de dois: **o Claude Code instalado e logado** (o kb usa `claude -p` sem ferramentas, com o login de quem
+roda) ou a chave da API da Anthropic da empresa em `ANTHROPIC_API_KEY`. Com a chave definida, ela vale; sem ela, o kb usa
+o Claude Code. Não há dependências para instalar.
 
 ```bash
 git clone https://github.com/souz4-my/agents-ola-doutor
 cd ola-doutor && git checkout main && git pull
-export ANTHROPIC_API_KEY=...
 KB="node ../agents-ola-doutor/kb/bin/kb.mjs"
 
-KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a API
+KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a IA
 $KB start --send git                # descobre, publica as perguntas em origin/kb/inicial e para
 #   (com --send git,issue também abre uma issue; precisa de GH_TOKEN=$(gh auth token))
 
-# ...dias depois, de qualquer máquina com o repo:
+# ...depois das respostas (ou já, se quiser a base com suposições), de qualquer máquina com o repo:
 git checkout kb/inicial
 $KB resume --push                   # busca as respostas, monta a base e publica na mesma branch
 gh pr create --head kb/inicial --title "kb: base de conhecimento inicial"
 ```
 
+Se o `resume` parar no meio (Ctrl+C, falta de limite, máquina dormiu), rode o mesmo comando de novo: ele continua dos
+módulos que faltam, porque cada doc pronto já foi commitado e enviado.
+
 Depois: cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app e acrescente
 [`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore`.
+
+## Auditoria: o que cada execução deixa no repositório
+
+`start`, `resume` e `demand` gravam `docs/kb/AUDIT.md` (e o detalhe em `.kb/audit/<id>.json`), que vai junto nos
+commits do kb. Com `--send git` ou `--push`, o kb faz **commit e push logo no início**, então a branch `kb/inicial` mostra
+em poucos segundos que a execução começou. Depois, a cada módulo e no fim. Se falhar ou for interrompida, o kb registra
+isso e também faz o push. O `AUDIT.md` traz:
+
+- o comando exato, quem rodou (`user.name` do git, máquina, usuário do sistema), início, fim e duração;
+- os parâmetros e as variáveis do kb (da chave só se registra se existe, nunca o valor);
+- a versão, o commit e uma impressão (sha256) do código do kb, e se ele tinha mudanças locais;
+- o que foi varrido: arquivos, pastas da raiz com contagem, estrutura de pastas até 3 níveis, manifestos, testes, CI,
+  exclusões e arquivos sensíveis;
+- os módulos com quantos arquivos caem em cada um e quantos ficaram fora de todos;
+- as perguntas respondidas e em aberto, a nota da demanda testada, a linha do tempo e cada commit e push.
+
+## Teste da base com a demanda mais recente
+
+No fim do `resume` (ou com `kb demand`), o kb pega o último merge da branch principal (`origin/HEAD`, ou `--base`) e,
+numa pasta separada da base, `docs/kb/demandas/<data>-<sha>/`:
+
+1. **`previsao.json`**: a IA lê só a base e o título e a descrição do PR, sem o código nem o diff, e diz em que módulos,
+   pastas e arquivos mexeria e o que faltou na base. Os arquivos que o merge criou são tirados do que ela lê, porque a
+   base já foi gerada com eles.
+2. **`pontuacao.json`**: o kb compara com o que o merge mudou de verdade. Nota de 0 a 100: 40% módulos certos, 40%
+   arquivos na pasta certa, 20% arquivo exato.
+3. **`contexto.md`**: commits e arquivos da demanda, com o módulo de cada um.
+4. **`analise.md`**: a IA lê a base, o diff, a previsão e a nota e escreve o que a demanda fez, como foi feita, o que a
+   base acertou, o que faltou (com o doc onde deveria estar) e se um agente faria a demanda só com a base.
+
+A base geral não muda nesse passo: o time decide o que das lacunas entra. A mesma demanda não é analisada duas vezes
+(`kb demand --force` refaz). `--sem-demanda` pula o passo.
+
+## Roteiro da primeira execução (com o Yuri, 29/12)
+
+Antes, na máquina de quem vai rodar:
+
+1. `claude` responde no terminal (logado na conta da empresa, com limite) ou há `ANTHROPIC_API_KEY`. Node 20 ou mais novo.
+2. `git push` funciona no repositório do app sem pedir senha, e dá para criar a branch `kb/inicial`. Se o CI roda em
+   qualquer branch, ela vai disparar o CI; ela só tem arquivos de `.kb/`, `docs/kb/` e `.claude/rules/`.
+3. O app está na `main`, atualizado e sem mudanças por commitar. Este repositório clonado ao lado dele.
+
+Na reunião:
+
+```bash
+cd ola-doutor
+node ../agents-ola-doutor/kb/bin/kb.mjs start --send git
+```
+
+Em poucos minutos o kb descobre a stack, publica as perguntas em `origin/kb/inicial` e mostra o link para responder.
+O `docs/kb/AUDIT.md` já está na branch. Respondam juntos as perguntas que der (lápis no GitHub, commit na branch).
+Depois, deixe montando a base, com as respostas que houver:
+
+```bash
+caffeinate -i node ../agents-ola-doutor/kb/bin/kb.mjs resume --push     # no Mac, caffeinate não deixa dormir
+```
+
+Cada módulo pronto vira um commit em `kb/inicial`. Se parar, rode o mesmo `resume --push` de novo. Quando chegarem
+respostas novas, `resume --all --push` reescreve os docs. Para conferir que rodou e com que parâmetros, abra
+`docs/kb/AUDIT.md` na branch `kb/inicial` no GitHub. A nota da demanda mais recente fica lá e no `docs/kb/INDEX.md`.
 
 ## Manter atualizada a cada PR aprovado: GitHub Actions
 
@@ -127,8 +197,10 @@ Cada merge abre o seu PR (`kb/<sha>`); se dois PRs mexerem no mesmo doc, faça m
 
 ## O que cada doc de módulo traz
 
-Propósito · Onde fica · Como funciona · Regras de negócio · Dependências · Dados sensíveis · Como testar · Armadilhas ·
-Perguntas em aberto · Mudanças nesta versão. O topo do arquivo registra o commit de referência:
+Propósito · Onde fica · Como funciona · Regras de negócio · Dependências · Padrões de código · Como fazer uma mudança
+aqui · Dados sensíveis · Como testar · Armadilhas · Perguntas em aberto · Mudanças nesta versão. A visão geral
+(`docs/kb/visao-geral.md`) junta por cima: produto, stack e comandos, arquitetura, funcionalidades e onde moram, padrões
+do repositório e o caminho típico de uma demanda. O topo do arquivo registra o commit de referência:
 
 ```yaml
 ---
@@ -137,7 +209,7 @@ paths: ["src/features/agendamento/**"]
 donos: ["..."]
 source_commit: a1b2c3d4e5f6     # código a partir do qual o doc foi escrito
 gerado_em: 2027-01-05
-gerado_por: claude-sonnet-5-5
+gerado_por: claude-sonnet-5-6
 revisado: false                 # vira true quando uma pessoa confere
 score: null                     # nota dos juízes de maturidade
 ---
@@ -151,6 +223,8 @@ desatualizado. Ao reescrever, a IA recebe o doc atual e é instruída a preserva
 O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
 
 - **Rode na infra da empresa**: na máquina de um dev ou no GitHub Actions do próprio repositório, com a chave da empresa.
+  Sem chave, o kb usa o Claude Code logado na máquina: o código vai pela conta desse login, então confira que é a conta
+  da empresa. O `claude -p` roda sem ferramentas, fora da pasta do app e sem os servidores MCP de quem roda.
 - **`discover` não manda código**, só estrutura e nomes de dependências.
 - **Sempre fora**: `.env*`, chaves (`*.pem`, `*.key`, `*.jks`, `*.keystore`), `google-services.json`,
   `GoogleService-Info.plist`, lockfiles, builds, `node_modules`, `Pods` e binários.
@@ -168,8 +242,10 @@ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
 
 | Variável | Padrão | Para quê |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | — | obrigatória fora do dry-run |
-| `KB_MODEL` | `claude-sonnet-5-5` | modelo usado nos três estágios com IA |
+| `KB_BACKEND` | `api` se houver chave, senão `claude-code` | de onde vem a IA |
+| `ANTHROPIC_API_KEY` | — | chave da API; sem ela, o kb usa o login do Claude Code |
+| `KB_MODEL` | na API, `claude-sonnet-5-6`; no Claude Code, o do login | modelo usado nos estágios com IA |
+| `KB_TIMEOUT_MIN` | `20` | limite de cada chamada ao Claude Code |
 | `KB_DRY_RUN` | — | `1` grava os prompts e não chama a API |
 | `GITHUB_TOKEN` / `GH_TOKEN` | — | só para `--send issue` e para ler links privados do GitHub (o token só vai para o GitHub). O canal git usa as credenciais do próprio git |
 | `KB_GIT_NAME` / `KB_GIT_EMAIL` | o `user.name`/`user.email` do git | autor dos commits que o kb faz |
@@ -203,8 +279,8 @@ Estrutura:
 
 ```
 kb/bin/kb.mjs           CLI
-kb/stages/              flow (start, resume), discover, confirm, map, synthesize, check
-kb/lib/                 leitura do repo, config, git, GitHub, redação, chamada à API
+kb/stages/              flow (start, resume), discover, confirm, map, synthesize, overview, demand, check
+kb/lib/                 leitura do repo, config, git, GitHub, redação, chamada à IA, auditoria
 templates/              workflows, bloco do CLAUDE.md e .gitignore para o repositório do app
 test/                   testes (node:test)
 ```

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { readJSON, writeJSON, matchAny, slug } from './fsutil.mjs';
 
 export const paths = (root) => ({
+  root,
   kbDir: path.join(root, '.kb'),
   config: path.join(root, '.kb', 'config.json'),
   questions: path.join(root, '.kb', 'perguntas.md'),

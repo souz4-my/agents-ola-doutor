@@ -14,6 +14,9 @@ import { confirm } from './confirm.mjs';
 import { map } from './map.mjs';
 import { synthesize } from './synthesize.mjs';
 import { check, renderCheck } from './check.mjs';
+import { overview } from './overview.mjs';
+import { demand } from './demand.mjs';
+import { note, save as saveAudit } from '../lib/audit.mjs';
 import { paths, loadConfig } from '../lib/config.mjs';
 import { writeJSON, readJSON } from '../lib/fsutil.mjs';
 import { repoSlug, createIssue } from '../lib/github.mjs';
@@ -28,7 +31,7 @@ function summary(lines) {
   return md;
 }
 
-export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH, log = console.log } = {}) {
+export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH, noDemand = false, base, log = console.log } = {}) {
   const channels = new Set(String(send).split(',').map((s) => s.trim()).filter((s) => s && s !== 'none'));
   for (const c of channels) if (!['git', 'issue'].includes(c)) throw new Error(`--send aceita git, issue ou git,issue (veio "${c}").`);
   const slugRepo = repoSlug(root, repo);
@@ -43,7 +46,7 @@ export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH
 
   if (!questions.length) {
     log('A descoberta não gerou perguntas: seguindo direto para a base inicial.');
-    return resume(root, { push: channels.has('git'), branch, log });
+    return resume(root, { push: channels.has('git'), branch, noDemand, base, log });
   }
 
   const pending = {
@@ -92,7 +95,7 @@ export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH
   return { pending };
 }
 
-export async function resume(root, { answers, strict = false, all = false, push = false, branch, log = console.log } = {}) {
+export async function resume(root, { answers, strict = false, all = false, push = false, branch, noDemand = false, base, log = console.log } = {}) {
   const cfg = loadConfig(root);
   if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` primeiro.');
   const pending = readJSON(pendingFile(root));
@@ -110,7 +113,20 @@ export async function resume(root, { answers, strict = false, all = false, push 
     if (c.pending || c.dryRun) return c;
   }
   map(root, { log });
-  await synthesize(root, { onlyMissing: !all, log });
+  note('mapa gerado; escrevendo os docs dos módulos');
+  // A cada módulo, commit e push: quem acompanha vê o andamento e, se parar, o próximo resume continua dali.
+  const checkpoint = (msg) => {
+    if (!push) return;
+    saveAudit(root);
+    try { commitAndPush(root, { branch: targetBranch, message: msg }); } catch (e) { log(`Aviso: ${e.message}`); }
+  };
+  await synthesize(root, { onlyMissing: !all, log, onModule: (m) => { map(root, { log: () => {} }); checkpoint(`kb: doc do módulo ${m.name}`); } });
+  map(root, { log: () => {} });
+  await overview(root, { log });
+  checkpoint('kb: visão geral');
+  if (!noDemand) {
+    try { await demand(root, { base, log }); } catch (e) { log(`Aviso: a análise da demanda mais recente falhou (${e.message}). A base segue sem ela.`); note(`demanda falhou: ${e.message}`); }
+  }
   const index = map(root, { log });
   const report = check(root);
   const done = loadConfig(root);
@@ -118,6 +134,7 @@ export async function resume(root, { answers, strict = false, all = false, push 
 
   let pushed = null;
   if (push) {
+    saveAudit(root);
     pushed = commitAndPush(root, { branch: targetBranch, message: `kb: base de conhecimento (${index.modules.length} módulos)` });
     log(`Base publicada em origin/${targetBranch}${pushed ? ` (commit ${pushed})` : ' (nada novo para commitar)'}. Abra um PR dessa branch para revisão.`);
   }

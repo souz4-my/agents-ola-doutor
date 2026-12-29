@@ -1,6 +1,6 @@
 {
   "name": "agents-ola-doutor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ferramentas de IA para o time do Olá Doutor: base de conhecimento do código (kb) e agentes.",
   "type": "module",
   "private": true,

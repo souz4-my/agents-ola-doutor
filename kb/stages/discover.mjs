@@ -51,7 +51,7 @@ Devolva este JSON:
   "exclude": ["globs a ignorar além de builds e dependências: código gerado, vendor, assets"],
   "sensitive": ["globs de arquivos que nunca devem ir para a API: fixtures com dados reais, dumps, configs com segredo"],
   "questions": [
-    { "id": "Q1", "question": "pergunta objetiva", "why": "o que muda na base com a resposta", "options": ["opcional"] }
+    { "id": "Q1", "question": "pergunta objetiva, que dê para responder em uma ou duas frases", "why": "o que muda na base com a resposta", "assumed": "o que a base vai supor se ninguém responder", "para": "produto|tech lead|QA|dev", "options": ["opcional"] }
   ]
 }
 
@@ -62,7 +62,9 @@ ordene do mais específico para o mais genérico (o primeiro glob que casa ganha
 Regras para as perguntas: de 5 a 12, só o que muda a base. Cubra: confirmação da stack e dos comandos; se o recorte
 de módulos faz sentido; onde mora a regra de negócio (app, backend, outro repo); quais dados de saúde ou pessoais
 passam por quais partes (LGPD); como o QA testa hoje e onde ficam os fluxos Maestro; termos do domínio que o código
-usa com outro nome; partes legadas ou em migração que os agentes devem evitar copiar.`;
+usa com outro nome; partes legadas ou em migração que os agentes devem evitar copiar; padrões de projeto que o time segue
+(estado, chamadas de API e GraphQL, erros, testes) e qual pasta é o melhor exemplo a copiar. Numere Q1, Q2… e diga
+para quem é cada pergunta.`;
 }
 
 export async function discover(root, { repoName = path.basename(path.resolve(root)), resumeHint, branch, log = console.log } = {}) {
