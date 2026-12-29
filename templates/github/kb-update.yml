@@ -57,7 +57,7 @@ jobs:
       - name: Config existe?
         run: |
           if [ ! -f .kb/config.json ]; then
-            echo "::error::Sem .kb/config.json. Rode kb discover / kb confirm localmente e faça merge antes de ligar este workflow."
+            echo "::error::Sem .kb/config.json. Monte a base inicial (workflow kb-bootstrap ou kb start/resume) e faça merge antes."
             exit 1
           fi
 

@@ -65,7 +65,7 @@ passam por quais partes (LGPD); como o QA testa hoje e onde ficam os fluxos Maes
 usa com outro nome; partes legadas ou em migração que os agentes devem evitar copiar.`;
 }
 
-export async function discover(root, { repoName = path.basename(path.resolve(root)), log = console.log } = {}) {
+export async function discover(root, { repoName = path.basename(path.resolve(root)), resumeHint, log = console.log } = {}) {
   const p = paths(root);
   const prev = loadConfig(root);
   const facts = collectFacts(root, { exclude: prev?.exclude || [] });
@@ -98,9 +98,8 @@ export async function discover(root, { repoName = path.basename(path.resolve(roo
     discovery: { commit, date: new Date().toISOString() },
   };
   saveConfig(root, cfg);
-  writeFile(p.questions, renderQuestions(result.questions || [], { repoName, commit }));
+  if ((result.questions || []).length) writeFile(p.questions, renderQuestions(result.questions, { repoName, commit, resume: resumeHint }));
   log(`Stack: ${cfg.stack.resumo || '(sem resumo)'}`);
-  log(`${modules.length} módulos propostos e ${(result.questions || []).length} perguntas em .kb/perguntas.md`);
-  log('Próximo passo: o time responde .kb/perguntas.md e roda `kb confirm`.');
+  log(`${modules.length} módulos propostos e ${(result.questions || []).length} pergunta(s)${(result.questions || []).length ? ' em .kb/perguntas.md' : ''}.`);
   return { config: cfg, questions: result.questions || [] };
 }

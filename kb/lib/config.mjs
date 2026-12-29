@@ -1,7 +1,8 @@
 // Config e estado do kb dentro do repositório-alvo.
 //   .kb/config.json        → config versionada (stack, módulos, exclusões, respostas)
 //   .kb/perguntas.md       → perguntas para o time responder (versionada)
-//   .kb/state/             → fatos da descoberta (não versionar)
+//   .kb/descoberta.json    → fatos da descoberta (estrutura e contagens, sem código; versionada)
+//   .kb/pendente.json      → onde estão as perguntas enquanto se espera resposta
 //   docs/kb/               → a base de conhecimento em si
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,7 @@ export const paths = (root) => ({
   kbDir: path.join(root, '.kb'),
   config: path.join(root, '.kb', 'config.json'),
   questions: path.join(root, '.kb', 'perguntas.md'),
-  discovery: path.join(root, '.kb', 'state', 'discovery.json'),
+  discovery: path.join(root, '.kb', 'descoberta.json'),
   docs: path.join(root, 'docs', 'kb'),
   generated: path.join(root, 'docs', 'kb', 'generated'),
   modules: path.join(root, 'docs', 'kb', 'modules'),

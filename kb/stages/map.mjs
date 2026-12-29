@@ -76,7 +76,7 @@ function loc(src) { return src.split('\n').filter((l) => l.trim()).length; }
 export function map(root, { log = console.log } = {}) {
   const p = paths(root);
   const cfg = loadConfig(root);
-  if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb discover` e `kb confirm` primeiro.');
+  if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` e `kb resume` primeiro.');
   const files = walk(root, { exclude: cfg.exclude });
   const fileSet = new Set(files);
   const resolve = makeResolver(fileSet, cfg);
@@ -223,9 +223,9 @@ ${rows.join('\n')}
 - [Telas e rotas](generated/telas.md)
 - [Testes por módulo](generated/testes-map.md)
 
-## Domínio
+${(cfg.openQuestions || []).length ? `## Perguntas em aberto\n\nA base foi montada com estas suposições até alguém responder (em \`.kb/perguntas.md\` ou na issue). Depois, rode \`kb resume --all\` de novo.\n\n${cfg.openQuestions.map((q) => `- **${q.id}** ${q.question}${q.assumed ? ` — _suposto:_ ${q.assumed}` : ''}`).join('\n')}\n\n` : ''}## Domínio
 
-${domainDocs.map((f) => `- [${f.replace(/\.md$/, '')}](domain/${f})`).join('\n') || '- (ainda vazio: glossário e LGPD são criados no `kb confirm`)'}
+${domainDocs.map((f) => `- [${f.replace(/\.md$/, '')}](domain/${f})`).join('\n') || '- (ainda vazio: glossário e LGPD são criados no `kb resume`)'}
 `;
 }
 

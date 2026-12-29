@@ -22,64 +22,82 @@ Os agentes chegam até ela por três caminhos: o `CLAUDE.md` aponta para `docs/k
 planejamento e de teste leem os mapas antes de abrir o código. A regra é sempre a mesma: a base diz onde olhar, o código
 é a verdade.
 
-## Como o kb roda: estágios
+## Como o kb roda: assíncrono, em duas pontas
+
+Ninguém precisa estar olhando quando o script roda. Ele para onde precisa de gente e continua depois:
 
 ```
-discover ──▶ (o time responde .kb/perguntas.md) ──▶ confirm ──▶ map ──▶ synthesize ──▶ revisão humana
-                                                                  ▲            ▲
-                                                   a cada merge na main (GitHub Action) abre PR "kb: …"
+kb start ──▶ perguntas em .kb/perguntas.md (e numa issue)      ··· o time responde quando puder ···
+                                                                                    │
+kb resume --answers <issue | link do arquivo | caminho> ◀───────────────────────────┘
+   └─▶ fecha a config ─▶ mapas (sem IA) ─▶ docs dos módulos (IA) ─▶ PR para revisão
+
+depois, a cada PR aprovado na main: kb-update.yml ─▶ PR "kb: …" com os docs dos módulos tocados
 ```
 
-| Estágio | O que faz | Vai para a API |
+- **`kb start [--send issue]`**: descobre a stack e propõe os módulos. Se tiver dúvidas, grava `.kb/perguntas.md`,
+  abre uma issue `kb: N perguntas…` (com `--send issue`) e para. Se não tiver dúvidas, já segue e monta a base.
+- **O time responde quando puder**: editando a descrição da issue (troca "(preencher)" pela resposta), comentando
+  `Q3: resposta`, ou editando o arquivo num PR.
+- **`kb resume`**: lê as respostas que houver, de qualquer uma destas fontes:
+  - `--answers https://github.com/<dono>/<repo>/issues/12` (descrição + comentários)
+  - `--answers https://github.com/<dono>/<repo>/blob/<branch>/.kb/perguntas.md` (funciona em repo privado com token)
+  - `--answers caminho/local.md`
+  - sem `--answers`: a issue aberta pelo `start`, ou `.kb/perguntas.md`
+
+  **Pergunta sem resposta não trava**: a IA assume o mais provável, a pergunta vira "em aberto" no `INDEX.md` e nos
+  docs dos módulos afetados. Quando chegar a resposta, `kb resume --all` reescreve os docs. Use `--strict` se quiser
+  parar enquanto faltar resposta.
+
+O que vai para a API em cada etapa:
+
+| Etapa | O que faz | Vai para a API |
 |---|---|---|
-| `discover` | Lê a estrutura do repo, manifestos e testes; a IA identifica a stack, propõe os módulos e escreve as perguntas em `.kb/perguntas.md` | só estrutura de pastas, contagens e nomes de dependências. **Nenhum código.** |
-| *(gente)* | O time responde as perguntas no próprio arquivo, de preferência num PR | — |
-| `confirm` | Com as respostas, a IA fecha `.kb/config.json` (módulos, exclusões, dados sensíveis) e rascunha glossário e LGPD | a proposta e as respostas |
-| `map` | Gera os mapas, o `INDEX.md` e as regras `.claude/rules/kb-*.md` | nada |
-| `synthesize` | Escreve ou atualiza o doc de cada módulo | o código do módulo, já redigido (ver Segurança) |
-| `check` | Lista docs desatualizados ou faltando | nada |
+| descoberta (`start`) | stack, módulos propostos e perguntas | só estrutura de pastas, contagens e nomes de dependências. **Nenhum código.** |
+| confirmação (`resume`) | fecha `.kb/config.json`, rascunha glossário e LGPD | a proposta e as respostas (redigidas) |
+| mapas (`resume`, `map`) | `docs/kb/generated/`, `INDEX.md`, `.claude/rules/kb-*.md` | nada |
+| docs (`resume`, `synthesize`) | um doc por módulo | o código do módulo, redigido (ver Segurança) |
+| `check` | docs desatualizados ou faltando | nada |
 
-`kb run` roda o próximo estágio que falta e para quando precisa de gente. `kb status` diz onde o repo está.
+Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`), e `kb status` diz onde o repo está.
 
-## Primeira vez (na máquina de um dev da MySmartClinic)
+## Base inicial sem terminal: workflow kb-bootstrap (recomendado)
 
-Pré-requisitos: Node 20 ou mais novo, git, e uma chave da API da Anthropic da empresa. Não há dependências para instalar.
+1. No repositório do app, crie os segredos `ANTHROPIC_API_KEY` e `AGENTS_REPO_TOKEN` (ver tabela abaixo).
+2. Copie [`templates/github/kb-bootstrap.yml`](templates/github/kb-bootstrap.yml) para `.github/workflows/`.
+3. **Actions › kb · base inicial › Run workflow › etapa = start.** O workflow abre a issue com as perguntas e um
+   PR rascunho na branch `kb/inicial` com a config proposta.
+4. O time responde na issue quando puder e **fecha a issue**. Fechar dispara o resume sozinho: a base inicial
+   entra no mesmo PR `kb/inicial` e o workflow comenta na issue com o link.
+   Dá para rodar o resume à mão também (etapa = resume), com outro link de respostas ou com "todos" para reescrever.
+5. Revise o PR (globs dos módulos em `.kb/config.json` e os docs), marque `revisado: true` no que conferiu e faça merge.
+6. Copie `kb-update.yml` e `kb-check.yml` para manter a base atualizada (seção abaixo).
+
+## Base inicial pelo terminal (na máquina de um dev da MySmartClinic)
+
+Pré-requisitos: Node 20 ou mais novo, git, a chave da API da Anthropic da empresa e, para abrir a issue,
+`GITHUB_TOKEN` (ou `GH_TOKEN`; com o GitHub CLI: `export GH_TOKEN=$(gh auth token)`). Não há dependências para instalar.
 
 ```bash
-# 1. As duas pastas lado a lado
 git clone https://github.com/souz4-my/agents-ola-doutor
-cd ola-doutor                      # o repositório do app
-git checkout -b kb/inicial
-export ANTHROPIC_API_KEY=...       # chave da empresa
+cd ola-doutor && git checkout -b kb/inicial
+export ANTHROPIC_API_KEY=...
+export GH_TOKEN=$(gh auth token)
 KB="node ../agents-ola-doutor/kb/bin/kb.mjs"
 
-# 2. (Opcional, recomendado) veja exatamente o que sairia para a API, sem chamar nada
-KB_DRY_RUN=1 $KB discover          # grava o prompt em .kb/prompts/
+KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a API
+$KB start --send issue              # descobre, abre a issue e para
 
-# 3. Descoberta: stack, módulos propostos e perguntas
-$KB discover
-#    → responda .kb/perguntas.md (pode abrir um PR só com isso e chamar quem sabe cada resposta)
-
-# 4. Fechar a config com as respostas
-$KB confirm
-#    → confira .kb/config.json: os globs de cada módulo, "exclude" e "sensitive"
-
-# 5. Mapas (sem IA) e docs dos módulos
-$KB map
-$KB synthesize --all
-
-# 6. Revisar
-#    Leia cada docs/kb/modules/*.md, corrija e marque revisado: true no topo do que você conferiu.
+# ...dias depois, com as respostas que houver:
+$KB resume                          # usa a issue aberta pelo start
 $KB check
 ```
 
-Depois:
+Depois: cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app, acrescente
+[`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore` e abra o PR `kb/inicial` com `.kb/`, `docs/kb/`
+e `.claude/rules/kb-*.md`.
 
-1. Cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app.
-2. Acrescente [`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore` do app.
-3. Abra o PR `kb/inicial` com `.kb/config.json`, `.kb/perguntas.md`, `docs/kb/` e `.claude/rules/kb-*.md`.
-
-## Manter atualizada: GitHub Actions
+## Manter atualizada a cada PR aprovado: GitHub Actions
 
 Copie para o repositório do app:
 
@@ -93,10 +111,11 @@ Segredos no repositório do app (Settings › Secrets and variables › Actions)
 
 | Segredo | Para quê |
 |---|---|
-| `ANTHROPIC_API_KEY` | chamar a API no `synthesize` |
+| `ANTHROPIC_API_KEY` | chamar a API na descoberta, na confirmação e nos docs |
 | `AGENTS_REPO_TOKEN` | baixar este repositório; token fine-grained só com leitura de *Contents* em `agents-ola-doutor` |
 
-Os workflows ignoram mudanças em `docs/kb/**`, então o merge do PR `kb: …` não dispara outro ciclo.
+O `GITHUB_TOKEN` do próprio workflow já basta para abrir a issue, ler as respostas e abrir os PRs.
+Os workflows ignoram mudanças em `docs/kb/**` e `.kb/**`, então o merge de um PR `kb: …` não dispara outro ciclo.
 Cada merge abre o seu PR (`kb/<sha>`); se dois PRs mexerem no mesmo doc, faça merge do mais antigo primeiro.
 
 ## O que cada doc de módulo traz
@@ -128,7 +147,7 @@ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
 - **`discover` não manda código**, só estrutura e nomes de dependências.
 - **Sempre fora**: `.env*`, chaves (`*.pem`, `*.key`, `*.jks`, `*.keystore`), `google-services.json`,
   `GoogleService-Info.plist`, lockfiles, builds, `node_modules`, `Pods` e binários.
-- **`sensitive`** em `.kb/config.json`: arquivos que nunca vão para a API (fixtures com dados reais, dumps). O `confirm`
+- **`sensitive`** em `.kb/config.json`: arquivos que nunca vão para a API (fixtures com dados reais, dumps). A confirmação
   sugere; o time confirma.
 - **Redação automática** antes de enviar: chaves e tokens conhecidos, JWT, chaves privadas, atribuições do tipo
   `password = "..."`, CPF, CNPJ, e-mail e telefone formatado viram marcadores (`<SEGREDO>`, `<CPF>`…).
@@ -145,6 +164,7 @@ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
 | `ANTHROPIC_API_KEY` | — | obrigatória fora do dry-run |
 | `KB_MODEL` | `claude-sonnet-5-5` | modelo usado nos três estágios com IA |
 | `KB_DRY_RUN` | — | `1` grava os prompts e não chama a API |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | abrir a issue e ler respostas em links privados do GitHub (só é enviado para o GitHub) |
 | `KB_MAX_CHARS` | `160000` | quanto código de um módulo vai num pedido; o que passa disso vai só com as declarações |
 
 Na config (`.kb/config.json`) dá para ajustar à mão: `modules` (nome, `paths` em glob, `owners`; o primeiro glob que
@@ -168,15 +188,15 @@ casa ganha, então ponha os mais específicos antes), `exclude`, `sensitive`, `a
 ## Desenvolvimento
 
 ```bash
-npm test     # testa o fluxo todo num app de exemplo, com a API simulada localmente
+npm test     # testa os fluxos num app de exemplo, com as APIs da Anthropic e do GitHub simuladas
 ```
 
 Estrutura:
 
 ```
 kb/bin/kb.mjs           CLI
-kb/stages/              discover, confirm, map, synthesize, check
-kb/lib/                 leitura do repo, config, git, redação, chamada à API
+kb/stages/              flow (start, resume), discover, confirm, map, synthesize, check
+kb/lib/                 leitura do repo, config, git, GitHub, redação, chamada à API
 templates/              workflows, bloco do CLAUDE.md e .gitignore para o repositório do app
 test/                   testes (node:test)
 ```

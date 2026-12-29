@@ -8,20 +8,28 @@ import { confirm } from '../stages/confirm.mjs';
 import { map } from '../stages/map.mjs';
 import { synthesize } from '../stages/synthesize.mjs';
 import { check, renderCheck, changed } from '../stages/check.mjs';
+import { start, resume } from '../stages/flow.mjs';
 import { loadConfig, paths } from '../lib/config.mjs';
 import { parseAnswers } from '../lib/questions.mjs';
 
 const HELP = `kb — base de conhecimento do código
 
-Estágios, em ordem:
+Fluxo assíncrono (o normal):
+  start [--send issue] [--repo dono/repo]
+                      descobre a stack e propõe módulos; se houver perguntas, grava .kb/perguntas.md,
+                      opcionalmente abre uma issue com elas, e para. Sem perguntas, já monta a base.
+  resume [--answers <arquivo | link do arquivo no GitHub | link da issue>] [--strict] [--all]
+                      lê as respostas (as que houver), fecha a config, gera mapas e docs dos módulos.
+                      Sem --answers usa a issue aberta pelo start ou .kb/perguntas.md.
+                      --strict para se faltar resposta; --all reescreve todos os docs (para novas respostas).
+
+Estágios avulsos, em ordem:
   discover            descobre a stack e propõe módulos; grava .kb/perguntas.md        (usa a API, sem código)
-  confirm [--force]   lê as respostas do time e fecha .kb/config.json                    (usa a API)
+  confirm [--answers <fonte>] [--strict]
+                      lê as respostas e fecha .kb/config.json                            (usa a API)
   map                 gera docs/kb/generated/*, INDEX.md e .claude/rules/kb-*.md          (sem IA)
   synthesize          escreve/atualiza docs/kb/modules/<modulo>.md                        (usa a API, com código)
       --all | --modules a,b | --missing | --changed <base>..<head>
-
-Atalho:
-  run                 roda o próximo estágio que falta e para onde precisa de gente
 
 Manutenção:
   status              mostra em que estágio o repo está
@@ -31,7 +39,7 @@ Manutenção:
 Opções gerais:
   --root <pasta>      repositório-alvo (padrão: pasta atual)
 
-Variáveis: ANTHROPIC_API_KEY, KB_MODEL (padrão claude-sonnet-5-5), KB_DRY_RUN=1 (só grava os prompts
+Variáveis: GITHUB_TOKEN ou GH_TOKEN (abrir issue e ler links privados), ANTHROPIC_API_KEY, KB_MODEL (padrão claude-sonnet-5-5), KB_DRY_RUN=1 (só grava os prompts
 em .kb/prompts/ para auditoria, sem chamar a API), KB_MAX_CHARS (código por módulo, padrão 160000).`;
 
 function parseArgs(argv) {
@@ -56,12 +64,12 @@ function range(s) {
 function status(root) {
   const cfg = loadConfig(root);
   const p = paths(root);
-  if (!cfg) return { stage: 'discover', msg: 'Nada feito ainda. Próximo: `kb discover`.' };
+  if (!cfg) return { stage: 'discover', msg: 'Nada feito ainda. Próximo: `kb start`.' };
   if (cfg.status === 'aguardando_respostas') {
     const pending = (parseAnswers(p.questions) || []).filter((a) => !a.answered);
     return pending.length
-      ? { stage: 'answers', msg: `Aguardando ${pending.length} resposta(s) em .kb/perguntas.md. Depois: \`kb confirm\`.` }
-      : { stage: 'confirm', msg: 'Perguntas respondidas. Próximo: `kb confirm`.' };
+      ? { stage: 'answers', msg: `${pending.length} pergunta(s) sem resposta em .kb/perguntas.md (ou na issue). Quando quiser: \`kb resume --answers <fonte>\`.` }
+      : { stage: 'confirm', msg: 'Perguntas respondidas. Próximo: `kb resume`.' };
   }
   if (!fs.existsSync(path.join(p.generated, 'index.json'))) return { stage: 'map', msg: 'Config pronta. Próximo: `kb map`.' };
   const missing = cfg.modules.filter((m) => !fs.existsSync(path.join(p.modules, `${m.slug}.md`)));
@@ -77,7 +85,9 @@ async function main() {
 
   switch (cmd) {
     case 'discover': await discover(root); break;
-    case 'confirm': await confirm(root, { force: !!args.force }); break;
+    case 'start': await start(root, { send: args.send || 'none', repo: args.repo }); break;
+    case 'resume': await resume(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict, all: !!args.all }); break;
+    case 'confirm': await confirm(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict }); break;
     case 'map': map(root); break;
     case 'synthesize': {
       let modules;
@@ -87,15 +97,6 @@ async function main() {
       if (modules && !modules.length) { console.log('Nenhum módulo tocado: nada a sintetizar.'); break; }
       await synthesize(root, { modules, onlyMissing: !!args.missing });
       map(root); // atualiza o INDEX com o estado dos docs
-      break;
-    }
-    case 'run': {
-      const s = status(root);
-      console.log(s.msg);
-      if (s.stage === 'discover') await discover(root);
-      else if (s.stage === 'confirm') await confirm(root);
-      else if (s.stage === 'map') map(root);
-      else if (s.stage === 'synthesize') { await synthesize(root, { onlyMissing: true }); map(root); }
       break;
     }
     case 'status': console.log(status(root).msg); break;

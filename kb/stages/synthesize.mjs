@@ -15,7 +15,8 @@ Quem lê: agentes de código (Claude Code), devs, QA e tech lead. Escreva em por
 
 Regras:
 - Afirme só o que o código mostra. Cite o arquivo (\`caminho/arquivo.ext\`) ao lado de cada afirmação importante.
-- O que você não conseguir confirmar vai para "Perguntas em aberto", não para o texto.
+- O que você não conseguir confirmar vai para "Perguntas em aberto", não para o texto. Se uma pergunta do repositório
+  ainda sem resposta (perguntas_em_aberto) afetar este módulo, repita-a ali com a suposição usada.
 - Nunca copie valores de dados pessoais, de saúde ou segredos; fale de categorias ("CPF do paciente", "token da API").
 - Não repita o mapa gerado (lista de arquivos, contagens): aponte para ele.
 - Se já existir um doc, preserve o que as pessoas escreveram (sobretudo "Armadilhas" e trechos marcados como revisados)
@@ -67,8 +68,8 @@ function domainContext(p) {
 export async function synthesize(root, { modules: only, log = console.log, onlyMissing = false } = {}) {
   const p = paths(root);
   const cfg = loadConfig(root);
-  if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb discover` e `kb confirm` primeiro.');
-  if (cfg.status !== 'pronto') log('Aviso: a config ainda não foi confirmada (`kb confirm`). Seguindo mesmo assim.');
+  if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` e `kb resume` primeiro.');
+  if (cfg.status !== 'pronto') log('Aviso: a config ainda não foi confirmada (`kb resume`). Seguindo mesmo assim.');
   const index = readJSON(path.join(p.generated, 'index.json'));
   if (!index) throw new Error('Sem docs/kb/generated/index.json. Rode `kb map` antes.');
   const commit = headCommit(root);
@@ -93,7 +94,7 @@ export async function synthesize(root, { modules: only, log = console.log, onlyM
 
 Contexto do repositório:
 \`\`\`json
-${JSON.stringify({ stack: cfg.stack, lgpd: cfg.lgpd || [], legacy: cfg.legacy || [], notes: cfg.notes || [] }, null, 2)}
+${JSON.stringify({ stack: cfg.stack, lgpd: cfg.lgpd || [], legacy: cfg.legacy || [], notes: cfg.notes || [], perguntas_em_aberto: cfg.openQuestions || [] }, null, 2)}
 \`\`\`
 
 Mapa gerado deste módulo:
