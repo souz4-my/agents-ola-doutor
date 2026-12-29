@@ -88,6 +88,9 @@ Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`),
 
 ## Base inicial pelo terminal (na máquina de um dev da MySmartClinic)
 
+Primeira vez numa máquina? Siga [docs/preparar-maquina.md](docs/preparar-maquina.md): pré-requisitos, de onde vem a chave,
+como defini-la no Mac, Linux ou Windows sem deixá-la em texto puro, ensaio sem custo e como rodar sem a máquina dormir.
+
 Pré-requisitos: Node 20 ou mais novo e git com acesso de escrita ao repositório do app (por exemplo `gh auth login`).
 Para a IA, um de dois: **o Claude Code instalado e logado** (o kb usa `claude -p` sem ferramentas, com o login de quem
 roda) ou a chave da API da Anthropic da empresa em `ANTHROPIC_API_KEY`. Com a chave definida, ela vale; sem ela, o kb usa
