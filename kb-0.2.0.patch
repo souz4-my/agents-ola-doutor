@@ -1,0 +1,1562 @@
+From bc4ecc4fd62f9e6f19e0006e0eeaa5e5f0661462 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 13:06:06 +0000
+Subject: [PATCH] =?UTF-8?q?kb:=20auditoria=20com=20push,=20vis=C3=A3o=20ge?=
+ =?UTF-8?q?ral,=20teste=20com=20a=20demanda=20mais=20recente=20e=20login?=
+ =?UTF-8?q?=20do=20Claude=20Code?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- docs/kb/AUDIT.md e .kb/audit/<id>.json a cada start, resume e demand: comando exato, quem, quando,
+  parâmetros, versão e impressão do kb, pastas varridas, estrutura, módulos, perguntas, commits e pushes.
+  Commit e push no início, a cada módulo e no fim; falha e Ctrl+C também ficam registradas e enviadas.
+- kb demand (e no fim do resume): previsão às cegas só com a base, nota contra o diff do último merge
+  e análise do que faltou, em docs/kb/demandas/<data>-<sha>/, separado da base.
+- docs/kb/visao-geral.md e seções "Padrões de código" e "Como fazer uma mudança aqui" nos docs dos módulos.
+- Sem ANTHROPIC_API_KEY, usa o Claude Code logado (claude -p sem ferramentas, fora do repo, sem MCP).
+- Perguntas agrupadas por quem responde, com passo a passo e a suposição de cada uma.
+- Modelo padrão da API: claude-sonnet-5-6.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                | 100 ++++++++++++--
+ kb/bin/kb.mjs            |  68 +++++++++-
+ kb/lib/audit.mjs         | 271 ++++++++++++++++++++++++++++++++++++++
+ kb/lib/claude.mjs        |  60 ++++++++-
+ kb/lib/config.mjs        |   1 +
+ kb/lib/fsutil.mjs        |   2 +-
+ kb/lib/gitops.mjs        |  14 +-
+ kb/lib/questions.mjs     |  38 ++++--
+ kb/stages/demand.mjs     | 272 +++++++++++++++++++++++++++++++++++++++
+ kb/stages/discover.mjs   |   6 +-
+ kb/stages/flow.mjs       |  25 +++-
+ kb/stages/map.mjs        |  16 ++-
+ kb/stages/overview.mjs   |  82 ++++++++++++
+ kb/stages/synthesize.mjs |  14 +-
+ package.json             |   2 +-
+ test/kb.test.mjs         | 136 +++++++++++++++++++-
+ 16 files changed, 1055 insertions(+), 52 deletions(-)
+ create mode 100644 kb/lib/audit.mjs
+ create mode 100644 kb/stages/demand.mjs
+ create mode 100644 kb/stages/overview.mjs
+
+diff --git a/README.md b/README.md
+index 204f2a0..f8fd3de 100644
+--- a/README.md
++++ b/README.md
+@@ -16,6 +16,9 @@ Por isso a base tem três camadas, todas versionadas dentro do próprio reposit
+ | Mapas | `docs/kb/generated/` | o `kb map`, sem IA | a cada merge, sozinho |
+ | Módulos | `docs/kb/modules/<modulo>.md` | a IA escreve o rascunho, uma pessoa revisa | a cada merge que toca o módulo, via PR |
+ | Domínio | `docs/kb/domain/` (glossário, LGPD, decisões) | o time, com rascunho inicial da IA | à mão |
++| Visão geral | `docs/kb/visao-geral.md` | a IA, a partir dos docs dos módulos (sem código) | a cada `resume` |
++| Teste da base | `docs/kb/demandas/<data>-<sha>/` | a IA e o kb, com o último merge | a cada `resume` (ou `kb demand`) |
++| Auditoria | `docs/kb/AUDIT.md` e `.kb/audit/` | o kb, sem IA | a cada execução |
+ 
+ Os agentes chegam até ela por três caminhos: o `CLAUDE.md` aponta para `docs/kb/INDEX.md`; as regras em
+ `.claude/rules/kb-<modulo>.md` carregam sozinhas quando o agente mexe nos arquivos daquele módulo; e os subagentes de
+@@ -64,7 +67,10 @@ O que vai para a API em cada etapa:
+ | confirmação (`resume`) | fecha `.kb/config.json`, rascunha glossário e LGPD | a proposta e as respostas (redigidas) |
+ | mapas (`resume`, `map`) | `docs/kb/generated/`, `INDEX.md`, `.claude/rules/kb-*.md` | nada |
+ | docs (`resume`, `synthesize`) | um doc por módulo | o código do módulo, redigido (ver Segurança) |
++| visão geral (`resume`, `overview`) | `docs/kb/visao-geral.md` | a config, o mapa e os docs dos módulos. **Nenhum código.** |
++| demanda (`resume`, `demand`) | previsão às cegas e análise do último merge | 1º pedido: só a base e o título do PR. 2º: a base, os commits e o diff do merge, redigido |
+ | `check` | docs desatualizados ou faltando | nada |
++| auditoria (sempre) | `docs/kb/AUDIT.md`, `.kb/audit/` | nada |
+ 
+ Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`), e `kb status` diz onde o repo está.
+ 
+@@ -82,28 +88,92 @@ Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`),
+ 
+ ## Base inicial pelo terminal (na máquina de um dev da MySmartClinic)
+ 
+-Pré-requisitos: Node 20 ou mais novo, git com acesso de escrita ao repositório do app (por exemplo `gh auth login`)
+-e a chave da API da Anthropic da empresa. Não há dependências para instalar.
++Pré-requisitos: Node 20 ou mais novo e git com acesso de escrita ao repositório do app (por exemplo `gh auth login`).
++Para a IA, um de dois: **o Claude Code instalado e logado** (o kb usa `claude -p` sem ferramentas, com o login de quem
++roda) ou a chave da API da Anthropic da empresa em `ANTHROPIC_API_KEY`. Com a chave definida, ela vale; sem ela, o kb usa
++o Claude Code. Não há dependências para instalar.
+ 
+ ```bash
+ git clone https://github.com/souz4-my/agents-ola-doutor
+ cd ola-doutor && git checkout main && git pull
+-export ANTHROPIC_API_KEY=...
+ KB="node ../agents-ola-doutor/kb/bin/kb.mjs"
+ 
+-KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a API
++KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a IA
+ $KB start --send git                # descobre, publica as perguntas em origin/kb/inicial e para
+ #   (com --send git,issue também abre uma issue; precisa de GH_TOKEN=$(gh auth token))
+ 
+-# ...dias depois, de qualquer máquina com o repo:
++# ...depois das respostas (ou já, se quiser a base com suposições), de qualquer máquina com o repo:
+ git checkout kb/inicial
+ $KB resume --push                   # busca as respostas, monta a base e publica na mesma branch
+ gh pr create --head kb/inicial --title "kb: base de conhecimento inicial"
+ ```
+ 
++Se o `resume` parar no meio (Ctrl+C, falta de limite, máquina dormiu), rode o mesmo comando de novo: ele continua dos
++módulos que faltam, porque cada doc pronto já foi commitado e enviado.
++
+ Depois: cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app e acrescente
+ [`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore`.
+ 
++## Auditoria: o que cada execução deixa no repositório
++
++`start`, `resume` e `demand` gravam `docs/kb/AUDIT.md` (e o detalhe em `.kb/audit/<id>.json`), que vai junto nos
++commits do kb. Com `--send git` ou `--push`, o kb faz **commit e push logo no início**, então a branch `kb/inicial` mostra
++em poucos segundos que a execução começou. Depois, a cada módulo e no fim. Se falhar ou for interrompida, o kb registra
++isso e também faz o push. O `AUDIT.md` traz:
++
++- o comando exato, quem rodou (`user.name` do git, máquina, usuário do sistema), início, fim e duração;
++- os parâmetros e as variáveis do kb (da chave só se registra se existe, nunca o valor);
++- a versão, o commit e uma impressão (sha256) do código do kb, e se ele tinha mudanças locais;
++- o que foi varrido: arquivos, pastas da raiz com contagem, estrutura de pastas até 3 níveis, manifestos, testes, CI,
++  exclusões e arquivos sensíveis;
++- os módulos com quantos arquivos caem em cada um e quantos ficaram fora de todos;
++- as perguntas respondidas e em aberto, a nota da demanda testada, a linha do tempo e cada commit e push.
++
++## Teste da base com a demanda mais recente
++
++No fim do `resume` (ou com `kb demand`), o kb pega o último merge da branch principal (`origin/HEAD`, ou `--base`) e,
++numa pasta separada da base, `docs/kb/demandas/<data>-<sha>/`:
++
++1. **`previsao.json`**: a IA lê só a base e o título e a descrição do PR, sem o código nem o diff, e diz em que módulos,
++   pastas e arquivos mexeria e o que faltou na base. Os arquivos que o merge criou são tirados do que ela lê, porque a
++   base já foi gerada com eles.
++2. **`pontuacao.json`**: o kb compara com o que o merge mudou de verdade. Nota de 0 a 100: 40% módulos certos, 40%
++   arquivos na pasta certa, 20% arquivo exato.
++3. **`contexto.md`**: commits e arquivos da demanda, com o módulo de cada um.
++4. **`analise.md`**: a IA lê a base, o diff, a previsão e a nota e escreve o que a demanda fez, como foi feita, o que a
++   base acertou, o que faltou (com o doc onde deveria estar) e se um agente faria a demanda só com a base.
++
++A base geral não muda nesse passo: o time decide o que das lacunas entra. A mesma demanda não é analisada duas vezes
++(`kb demand --force` refaz). `--sem-demanda` pula o passo.
++
++## Roteiro da primeira execução (com o Yuri, 29/12)
++
++Antes, na máquina de quem vai rodar:
++
++1. `claude` responde no terminal (logado na conta da empresa, com limite) ou há `ANTHROPIC_API_KEY`. Node 20 ou mais novo.
++2. `git push` funciona no repositório do app sem pedir senha, e dá para criar a branch `kb/inicial`. Se o CI roda em
++   qualquer branch, ela vai disparar o CI; ela só tem arquivos de `.kb/`, `docs/kb/` e `.claude/rules/`.
++3. O app está na `main`, atualizado e sem mudanças por commitar. Este repositório clonado ao lado dele.
++
++Na reunião:
++
++```bash
++cd ola-doutor
++node ../agents-ola-doutor/kb/bin/kb.mjs start --send git
++```
++
++Em poucos minutos o kb descobre a stack, publica as perguntas em `origin/kb/inicial` e mostra o link para responder.
++O `docs/kb/AUDIT.md` já está na branch. Respondam juntos as perguntas que der (lápis no GitHub, commit na branch).
++Depois, deixe montando a base, com as respostas que houver:
++
++```bash
++caffeinate -i node ../agents-ola-doutor/kb/bin/kb.mjs resume --push     # no Mac, caffeinate não deixa dormir
++```
++
++Cada módulo pronto vira um commit em `kb/inicial`. Se parar, rode o mesmo `resume --push` de novo. Quando chegarem
++respostas novas, `resume --all --push` reescreve os docs. Para conferir que rodou e com que parâmetros, abra
++`docs/kb/AUDIT.md` na branch `kb/inicial` no GitHub. A nota da demanda mais recente fica lá e no `docs/kb/INDEX.md`.
++
+ ## Manter atualizada a cada PR aprovado: GitHub Actions
+ 
+ Copie para o repositório do app:
+@@ -127,8 +197,10 @@ Cada merge abre o seu PR (`kb/<sha>`); se dois PRs mexerem no mesmo doc, faça m
+ 
+ ## O que cada doc de módulo traz
+ 
+-Propósito · Onde fica · Como funciona · Regras de negócio · Dependências · Dados sensíveis · Como testar · Armadilhas ·
+-Perguntas em aberto · Mudanças nesta versão. O topo do arquivo registra o commit de referência:
++Propósito · Onde fica · Como funciona · Regras de negócio · Dependências · Padrões de código · Como fazer uma mudança
++aqui · Dados sensíveis · Como testar · Armadilhas · Perguntas em aberto · Mudanças nesta versão. A visão geral
++(`docs/kb/visao-geral.md`) junta por cima: produto, stack e comandos, arquitetura, funcionalidades e onde moram, padrões
++do repositório e o caminho típico de uma demanda. O topo do arquivo registra o commit de referência:
+ 
+ ```yaml
+ ---
+@@ -137,7 +209,7 @@ paths: ["src/features/agendamento/**"]
+ donos: ["..."]
+ source_commit: a1b2c3d4e5f6     # código a partir do qual o doc foi escrito
+ gerado_em: 2027-01-05
+-gerado_por: claude-sonnet-5-5
++gerado_por: claude-sonnet-5-6
+ revisado: false                 # vira true quando uma pessoa confere
+ score: null                     # nota dos juízes de maturidade
+ ---
+@@ -151,6 +223,8 @@ desatualizado. Ao reescrever, a IA recebe o doc atual e é instruída a preserva
+ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
+ 
+ - **Rode na infra da empresa**: na máquina de um dev ou no GitHub Actions do próprio repositório, com a chave da empresa.
++  Sem chave, o kb usa o Claude Code logado na máquina: o código vai pela conta desse login, então confira que é a conta
++  da empresa. O `claude -p` roda sem ferramentas, fora da pasta do app e sem os servidores MCP de quem roda.
+ - **`discover` não manda código**, só estrutura e nomes de dependências.
+ - **Sempre fora**: `.env*`, chaves (`*.pem`, `*.key`, `*.jks`, `*.keystore`), `google-services.json`,
+   `GoogleService-Info.plist`, lockfiles, builds, `node_modules`, `Pods` e binários.
+@@ -168,8 +242,10 @@ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
+ 
+ | Variável | Padrão | Para quê |
+ |---|---|---|
+-| `ANTHROPIC_API_KEY` | — | obrigatória fora do dry-run |
+-| `KB_MODEL` | `claude-sonnet-5-5` | modelo usado nos três estágios com IA |
++| `KB_BACKEND` | `api` se houver chave, senão `claude-code` | de onde vem a IA |
++| `ANTHROPIC_API_KEY` | — | chave da API; sem ela, o kb usa o login do Claude Code |
++| `KB_MODEL` | na API, `claude-sonnet-5-6`; no Claude Code, o do login | modelo usado nos estágios com IA |
++| `KB_TIMEOUT_MIN` | `20` | limite de cada chamada ao Claude Code |
+ | `KB_DRY_RUN` | — | `1` grava os prompts e não chama a API |
+ | `GITHUB_TOKEN` / `GH_TOKEN` | — | só para `--send issue` e para ler links privados do GitHub (o token só vai para o GitHub). O canal git usa as credenciais do próprio git |
+ | `KB_GIT_NAME` / `KB_GIT_EMAIL` | o `user.name`/`user.email` do git | autor dos commits que o kb faz |
+@@ -203,8 +279,8 @@ Estrutura:
+ 
+ ```
+ kb/bin/kb.mjs           CLI
+-kb/stages/              flow (start, resume), discover, confirm, map, synthesize, check
+-kb/lib/                 leitura do repo, config, git, GitHub, redação, chamada à API
++kb/stages/              flow (start, resume), discover, confirm, map, synthesize, overview, demand, check
++kb/lib/                 leitura do repo, config, git, GitHub, redação, chamada à IA, auditoria
+ templates/              workflows, bloco do CLAUDE.md e .gitignore para o repositório do app
+ test/                   testes (node:test)
+ ```
+diff --git a/kb/bin/kb.mjs b/kb/bin/kb.mjs
+index 7d5ddd9..d395638 100644
+--- a/kb/bin/kb.mjs
++++ b/kb/bin/kb.mjs
+@@ -9,6 +9,11 @@ import { map } from '../stages/map.mjs';
+ import { synthesize } from '../stages/synthesize.mjs';
+ import { check, renderCheck, changed } from '../stages/check.mjs';
+ import { start, resume } from '../stages/flow.mjs';
++import { overview } from '../stages/overview.mjs';
++import { demand } from '../stages/demand.mjs';
++import * as audit from '../lib/audit.mjs';
++import { commitAndPush, syncBranch, DEFAULT_BRANCH } from '../lib/gitops.mjs';
++import { readJSON } from '../lib/fsutil.mjs';
+ import { loadConfig, paths } from '../lib/config.mjs';
+ import { parseAnswers } from '../lib/questions.mjs';
+ 
+@@ -20,9 +25,11 @@ Fluxo assíncrono (o normal):
+                         git   = commit e push na branch (o time edita o arquivo lá, pelo GitHub)
+                         issue = abre uma issue (com git, a issue só aponta para o arquivo)
+                       e para. Sem perguntas, já monta a base.
+-  resume [--answers <fonte>] [--push] [--strict] [--all]
++  resume [--answers <fonte>] [--push] [--strict] [--all] [--sem-demanda] [--base <ref>]
+                       busca as respostas (as que houver) de onde o start mandou, fecha a config,
+-                      gera mapas e docs dos módulos. --push faz commit e push da base na mesma branch.
++                      gera mapas, docs dos módulos e a visão geral, e testa a base com a demanda mais recente.
++                      --push faz commit e push na mesma branch: no início, a cada módulo e no fim.
++                      Se parar no meio, rodar de novo continua dos módulos que faltam.
+                       Fontes: git:<branch>[:<arquivo>] · link da issue · link do arquivo no GitHub · caminho.
+                       --strict para se faltar resposta; --all reescreve todos os docs (para novas respostas).
+ 
+@@ -33,6 +40,10 @@ Estágios avulsos, em ordem:
+   map                 gera docs/kb/generated/*, INDEX.md e .claude/rules/kb-*.md          (sem IA)
+   synthesize          escreve/atualiza docs/kb/modules/<modulo>.md                        (usa a API, com código)
+       --all | --modules a,b | --missing | --changed <base>..<head>
++  overview            escreve docs/kb/visao-geral.md a partir dos docs dos módulos         (usa a API, sem código)
++  demand [--base <ref>] [--force]
++                      testa a base com o último merge da branch principal, em docs/kb/demandas/<id>/:
++                      previsão às cegas, nota contra o diff real e análise do que faltou   (usa a API, com o diff)
+ 
+ Manutenção:
+   status              mostra em que estágio o repo está
+@@ -42,7 +53,12 @@ Manutenção:
+ Opções gerais:
+   --root <pasta>      repositório-alvo (padrão: pasta atual)
+ 
+-Variáveis: GITHUB_TOKEN ou GH_TOKEN (abrir issue e ler links privados), ANTHROPIC_API_KEY, KB_MODEL (padrão claude-sonnet-5-5), KB_DRY_RUN=1 (só grava os prompts
++Toda execução de start, resume e demand grava a auditoria em docs/kb/AUDIT.md e .kb/audit/<id>.json (quem, quando,
++parâmetros, pastas varridas, estrutura, commits e pushes), que vai junto nos commits do kb.
++
++Variáveis: KB_BACKEND (api ou claude-code; sem ela, api se houver ANTHROPIC_API_KEY, senão o login do Claude Code),
++ANTHROPIC_API_KEY, KB_MODEL (padrão na API: claude-sonnet-5-6; no Claude Code, o do login), KB_TIMEOUT_MIN (Claude Code,
++por chamada, padrão 20), GITHUB_TOKEN ou GH_TOKEN (abrir issue e ler links privados), KB_DRY_RUN=1 (só grava os prompts
+ em .kb/prompts/ para auditoria, sem chamar a API), KB_MAX_CHARS (código por módulo, padrão 160000).`;
+ 
+ function parseArgs(argv) {
+@@ -80,16 +96,58 @@ function status(root) {
+   return { stage: 'done', msg: 'Base completa. Mantenha com `kb check` e o GitHub Action.' };
+ }
+ 
++// Parâmetros que entram na auditoria: os flags, sem a pasta.
++const PARAM_KEYS = ['send', 'branch', 'repo', 'answers', 'push', 'strict', 'all', 'sem-demanda', 'base', 'force', 'modules', 'missing', 'changed'];
++
++async function audited(root, cmd, args, fn) {
++  const params = Object.fromEntries(PARAM_KEYS.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));
++  const pushes = (cmd === 'start' && String(args.send || '').includes('git')) || (cmd === 'resume' && args.push);
++  const branch = typeof args.branch === 'string' ? args.branch : readJSON(`${root}/.kb/pendente.json`)?.git?.branch || DEFAULT_BRANCH;
++  // No resume, a branch local primeiro fica igual à remota (o time pode ter respondido lá).
++  if (cmd === 'resume' && args.push) syncBranch(root, branch);
++  audit.begin(root, { command: cmd, argv: process.argv.slice(2), params });
++  const checkpoint = (msg) => {
++    if (!pushes) return;
++    audit.save(root);
++    try { commitAndPush(root, { branch, message: msg }); } catch (e) { console.error(`kb: aviso: ${e.message}`); }
++  };
++  const id = audit.run().id;
++  // Commit e push logo no início: quem acompanha vê no repositório que rodou, quando e com que parâmetros.
++  checkpoint(`kb: início da execução ${id} (${cmd})`);
++  const onSignal = (sig) => {
++    audit.note(`interrompida (${sig})`);
++    audit.finish(root, 'interrompida');
++    checkpoint(`kb: execução ${id} interrompida`);
++    process.exit(130);
++  };
++  process.once('SIGINT', onSignal);
++  process.once('SIGTERM', onSignal);
++  try {
++    const r = await fn();
++    audit.finish(root, r?.pending ? 'parada esperando respostas' : r?.dryRun ? 'dry-run' : 'concluída');
++    checkpoint(`kb: fim da execução ${id} (${cmd})`);
++    return r;
++  } catch (e) {
++    audit.note(`erro: ${e.message}`);
++    audit.finish(root, 'falhou', e);
++    checkpoint(`kb: execução ${id} falhou`);
++    throw e;
++  }
++}
++
+ async function main() {
+   const args = parseArgs(process.argv.slice(2));
+   const cmd = args._[0];
+   const root = path.resolve(args.root || process.cwd());
+   if (!cmd || cmd === 'help' || args.help) { console.log(HELP); return; }
++  const str = (k) => (typeof args[k] === 'string' ? args[k] : undefined);
+ 
+   switch (cmd) {
+     case 'discover': await discover(root); break;
+-    case 'start': await start(root, { send: args.send || 'none', repo: args.repo, branch: typeof args.branch === 'string' ? args.branch : undefined }); break;
+-    case 'resume': await resume(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict, all: !!args.all, push: !!args.push, branch: typeof args.branch === 'string' ? args.branch : undefined }); break;
++    case 'start': await audited(root, cmd, args, () => start(root, { send: args.send || 'none', repo: args.repo, branch: str('branch'), noDemand: !!args['sem-demanda'], base: str('base') })); break;
++    case 'resume': await audited(root, cmd, args, () => resume(root, { answers: str('answers'), strict: !!args.strict, all: !!args.all, push: !!args.push, branch: str('branch'), noDemand: !!args['sem-demanda'], base: str('base') })); break;
++    case 'demand': await audited(root, cmd, args, async () => { const r = await demand(root, { base: str('base'), force: !!args.force }); map(root, { log: () => {} }); return r; }); break;
++    case 'overview': await overview(root); map(root, { log: () => {} }); break;
+     case 'confirm': await confirm(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict }); break;
+     case 'map': map(root); break;
+     case 'synthesize': {
+diff --git a/kb/lib/audit.mjs b/kb/lib/audit.mjs
+new file mode 100644
+index 0000000..cd5d6c3
+--- /dev/null
++++ b/kb/lib/audit.mjs
+@@ -0,0 +1,271 @@
++// Auditoria de cada execução do kb: quem rodou, quando, com que parâmetros, o que varreu e o que saiu.
++//   .kb/audit/<id>.json   → um arquivo por execução (versionado, vai no commit do kb)
++//   docs/kb/AUDIT.md      → resumo legível: todas as execuções e o detalhe da última
++// Nada de segredo entra aqui: das variáveis de ambiente só se registra se a chave existe, nunca o valor.
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import crypto from 'node:crypto';
++import { execFileSync } from 'node:child_process';
++import { fileURLToPath } from 'node:url';
++import { readJSON, writeJSON, writeFile } from './fsutil.mjs';
++import { paths, loadConfig, readFrontMatter } from './config.mjs';
++import { collectFacts } from './facts.mjs';
++import { parseAnswers } from './questions.mjs';
++
++const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
++const auditDir = (root) => path.join(root, '.kb', 'audit');
++export const AUDIT_MD = (root) => path.join(root, 'docs', 'kb', 'AUDIT.md');
++
++let current = null; // execução em andamento, para os estágios anotarem eventos sem passar parâmetro
++
++function sh(cwd, args) {
++  try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
++}
++
++// Hora local com fuso, para quem lê no Brasil: 2026-12-29 15:02:11 -03:00
++export function localTime(d = new Date()) {
++  const off = -d.getTimezoneOffset();
++  const pad = (n) => String(Math.trunc(Math.abs(n))).padStart(2, '0');
++  const local = new Date(d.getTime() + off * 60000).toISOString().slice(0, 19).replace('T', ' ');
++  return `${local} ${off >= 0 ? '+' : '-'}${pad(off / 60)}:${pad(off % 60)}`;
++}
++
++// Tira usuário e token de um remote https (https://user:token@github.com/...).
++export function cleanRemote(url) {
++  return url ? url.replace(/^(https?:\/\/)[^@/]+@/, '$1') : null;
++}
++
++// Impressão digital do código do kb que rodou: muda se alguém editar qualquer arquivo dele.
++function toolHash() {
++  const h = crypto.createHash('sha256');
++  const walkDir = (d) => {
++    for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
++      const p = path.join(d, e.name);
++      if (e.isDirectory()) walkDir(p);
++      else if (e.isFile()) { h.update(path.relative(TOOL_ROOT, p)); h.update(fs.readFileSync(p)); }
++    }
++  };
++  walkDir(path.join(TOOL_ROOT, 'kb'));
++  return h.digest('hex').slice(0, 16);
++}
++
++function toolInfo() {
++  const pkg = readJSON(path.join(TOOL_ROOT, 'package.json'), {});
++  const commit = sh(TOOL_ROOT, ['rev-parse', '--short=12', 'HEAD']) || null;
++  const dirty = commit ? sh(TOOL_ROOT, ['status', '--porcelain', '--', 'kb']) !== '' : null;
++  return { version: pkg.version || null, commit, branch: sh(TOOL_ROOT, ['rev-parse', '--abbrev-ref', 'HEAD']) || null, kb_alterado_localmente: dirty, sha256_kb: toolHash() };
++}
++
++function scanSnapshot(root) {
++  const cfg = loadConfig(root);
++  const f = collectFacts(root, { exclude: cfg?.exclude || [] });
++  const dirs = Object.entries(f.dirs);
++  return {
++    arquivos: f.totalFiles,
++    bytes: f.totalBytes,
++    pastas: dirs.length,
++    pastas_da_raiz: f.topDirs,
++    estrutura: Object.fromEntries(dirs.slice(0, 500)),
++    estrutura_cortada: dirs.length > 500,
++    linguagens: f.languages,
++    manifestos: Object.keys(f.manifests),
++    testes: f.tests.count,
++    e2e: f.e2e.count,
++    ci: f.ci,
++    exclusoes_da_config: cfg?.exclude || [],
++    sensiveis_da_config: cfg?.sensitive || [],
++  };
++}
++
++export function begin(root, { command, argv = [], params = {} }) {
++  const id = `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${crypto.randomBytes(2).toString('hex')}`;
++  const remote = cleanRemote(sh(root, ['remote', 'get-url', 'origin']));
++  current = {
++    id,
++    comando: command,
++    linha_de_comando: ['kb', ...argv].join(' '),
++    situacao: 'rodando',
++    inicio: localTime(),
++    inicio_iso: new Date().toISOString(),
++    fim: null,
++    quem: { git_user_name: sh(root, ['config', 'user.name']) || null, maquina: os.hostname(), sistema: `${os.type()} ${os.release()}`, usuario_do_sistema: os.userInfo().username },
++    ferramenta: { ...toolInfo(), node: process.version },
++    repositorio: { pasta: root, remoto: remote, branch_no_inicio: sh(root, ['rev-parse', '--abbrev-ref', 'HEAD']) || null, commit_no_inicio: sh(root, ['rev-parse', '--short=12', 'HEAD']) || null },
++    parametros: {
++      ...params,
++      ambiente: {
++        KB_BACKEND: process.env.KB_BACKEND || null,
++        KB_MODEL: process.env.KB_MODEL || null,
++        KB_MAX_CHARS: process.env.KB_MAX_CHARS || null,
++        KB_DRY_RUN: process.env.KB_DRY_RUN || null,
++        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ? 'definida (valor não registrado)' : 'não definida',
++        GITHUB_ACTIONS: process.env.GITHUB_ACTIONS || null,
++      },
++    },
++    varredura: scanSnapshot(root),
++    eventos: [],
++    chamadas_ia: { quantidade: 0, tokens_entrada: 0, tokens_saida: 0, custo_usd: 0 },
++    eventos_git: [],
++  };
++  save(root);
++  return current;
++}
++
++export const run = () => current;
++
++export function note(msg) {
++  if (current) current.eventos.push({ hora: localTime(), msg: String(msg).slice(0, 300) });
++}
++
++export function noteGit(acao, ok, detalhe) {
++  if (current) current.eventos_git.push({ hora: localTime(), acao, ok, ...(detalhe ? { detalhe: String(detalhe).slice(0, 200) } : {}) });
++}
++
++export function noteUsage(label, usage = {}, extra = {}) {
++  if (!current) return;
++  const c = current.chamadas_ia;
++  c.quantidade++;
++  c.tokens_entrada += usage.input_tokens || 0;
++  c.tokens_saida += usage.output_tokens || 0;
++  if (extra.cost) c.custo_usd = Math.round((c.custo_usd + extra.cost) * 10000) / 10000;
++  c.ultima = label;
++}
++
++export function finish(root, situacao, error) {
++  if (!current) return null;
++  current.situacao = situacao;
++  current.fim = localTime();
++  current.duracao_s = Math.round((Date.now() - Date.parse(current.inicio_iso)) / 1000);
++  if (error) current.erro = String(error.message || error).slice(0, 500);
++  current.repositorio.branch_no_fim = sh(root, ['rev-parse', '--abbrev-ref', 'HEAD']) || null;
++  save(root);
++  return current;
++}
++
++export function save(root) {
++  if (!current) return;
++  writeJSON(path.join(auditDir(root), `${current.id}.json`), current);
++  writeFile(AUDIT_MD(root), render(root));
++}
++
++function allRuns(root) {
++  const d = auditDir(root);
++  if (!fs.existsSync(d)) return [];
++  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => readJSON(path.join(d, f))).filter(Boolean);
++}
++
++const tree = (estrutura) => Object.entries(estrutura).map(([dir, n]) => `${'  '.repeat(dir.split('/').length - 2)}${dir.split('/').slice(-2, -1)[0]}/ (${n})`).join('\n');
++
++function render(root) {
++  const p = paths(root);
++  const runs = allRuns(root);
++  const last = runs.at(-1);
++  const cfg = loadConfig(root);
++  const index = readJSON(path.join(p.generated, 'index.json'));
++  const answers = parseAnswers(p.questions) || [];
++  const demandas = fs.existsSync(path.join(p.docs, 'demandas'))
++    ? fs.readdirSync(path.join(p.docs, 'demandas')).sort().map((d) => ({ id: d, ...readJSON(path.join(p.docs, 'demandas', d, 'pontuacao.json'), {}) }))
++    : [];
++  const L = [];
++  L.push('<!-- gerado pelo kb a cada execução — não edite à mão -->');
++  L.push('# Auditoria do kb');
++  L.push('');
++  L.push('Cada execução do kb deixa aqui o que rodou, quem rodou, com quais parâmetros e o que varreu. O detalhe de cada uma');
++  L.push('fica em `.kb/audit/<id>.json`.');
++  L.push('');
++  L.push('## Execuções');
++  L.push('');
++  L.push('| Execução | Comando | Quem | Início | Fim | Situação |');
++  L.push('|---|---|---|---|---|---|');
++  for (const r of runs.slice().reverse()) L.push(`| ${r.id} | \`${r.linha_de_comando}\` | ${r.quem?.git_user_name || '?'} (${r.quem?.maquina || '?'}) | ${r.inicio} | ${r.fim || 'em andamento'} | ${r.situacao}${r.erro ? `: ${r.erro.replace(/\|/g, '/').slice(0, 120)}` : ''} |`);
++  if (!last) return L.join('\n') + '\n';
++
++  L.push('');
++  L.push(`## Última execução: ${last.id}`);
++  L.push('');
++  L.push(`- **Comando exato:** \`${last.linha_de_comando}\``);
++  L.push(`- **Situação:** ${last.situacao}${last.erro ? ` (${last.erro})` : ''}`);
++  L.push(`- **Início:** ${last.inicio} · **Fim:** ${last.fim || 'em andamento'}${last.duracao_s != null ? ` · **Duração:** ${Math.round(last.duracao_s / 60)} min` : ''}`);
++  L.push(`- **Quem:** git user.name \`${last.quem.git_user_name || '(não configurado)'}\`, máquina \`${last.quem.maquina}\` (${last.quem.sistema}), usuário \`${last.quem.usuario_do_sistema}\``);
++  L.push(`- **Repositório:** ${last.repositorio.remoto || '(sem remote)'} · branch no início \`${last.repositorio.branch_no_inicio}\` no commit \`${last.repositorio.commit_no_inicio}\`${last.repositorio.branch_no_fim ? ` · branch no fim \`${last.repositorio.branch_no_fim}\`` : ''}`);
++  L.push(`- **kb usado:** versão ${last.ferramenta.version || '?'}, commit \`${last.ferramenta.commit || '?'}\` (${last.ferramenta.branch || '?'})${last.ferramenta.kb_alterado_localmente ? ', **com mudanças locais no código do kb**' : ''}, impressão do código \`${last.ferramenta.sha256_kb}\`, Node ${last.ferramenta.node}`);
++  const ia = last.chamadas_ia;
++  L.push(`- **Chamadas à IA:** ${ia.quantidade} · tokens de entrada ${ia.tokens_entrada} · de saída ${ia.tokens_saida}${ia.custo_usd ? ` · custo informado US$ ${ia.custo_usd}` : ''}`);
++  L.push('');
++  L.push('### Parâmetros usados');
++  L.push('');
++  L.push('| Parâmetro | Valor |');
++  L.push('|---|---|');
++  for (const [k, v] of Object.entries(last.parametros)) {
++    if (k === 'ambiente') continue;
++    L.push(`| --${k} | ${v === true ? 'sim' : v === false ? 'não' : v == null ? '—' : `\`${v}\``} |`);
++  }
++  for (const [k, v] of Object.entries(last.parametros.ambiente || {})) L.push(`| ${k} | ${v == null ? '—' : `\`${v}\``} |`);
++  L.push('');
++  const v = last.varredura;
++  L.push('### O que foi varrido');
++  L.push('');
++  L.push(`${v.arquivos} arquivos de texto em ${v.pastas} pastas (${Math.round(v.bytes / 1024)} KB), depois de tirar dependências, builds, binários,`);
++  L.push('lockfiles e segredos (`.env*`, chaves, `google-services.json`…), que o kb nunca lê.');
++  L.push('');
++  L.push(`- **Manifestos lidos:** ${v.manifestos.map((m) => `\`${m}\``).join(', ') || 'nenhum'}`);
++  L.push(`- **Testes:** ${v.testes} arquivos · **Fluxos e2e:** ${v.e2e} · **CI:** ${v.ci.map((c) => `\`${c}\``).join(', ') || 'nenhum'}`);
++  L.push(`- **Exclusões da config:** ${v.exclusoes_da_config.map((g) => `\`${g}\``).join(', ') || 'nenhuma'} · **Sensíveis (nunca vão para a IA):** ${v.sensiveis_da_config.map((g) => `\`${g}\``).join(', ') || 'nenhum'}`);
++  L.push(`- **Linguagens:** ${Object.entries(v.linguagens).slice(0, 10).map(([k, n]) => `${k} ${n}`).join(' · ')}`);
++  L.push('');
++  L.push('**Pastas da raiz varridas**');
++  L.push('');
++  L.push('| Pasta | Arquivos |');
++  L.push('|---|---|');
++  for (const [d, n] of Object.entries(v.pastas_da_raiz).sort((a, b) => b[1] - a[1])) L.push(`| ${d} | ${n} |`);
++  L.push('');
++  L.push('### Estrutura de pastas (até 3 níveis, com arquivos em cada uma)');
++  L.push('');
++  L.push('```');
++  L.push(tree(v.estrutura) || '(só arquivos na raiz)');
++  if (v.estrutura_cortada) L.push('… (cortado em 500 pastas)');
++  L.push('```');
++  L.push('');
++  if (cfg) {
++    L.push('### Módulos e cobertura');
++    L.push('');
++    if (index) {
++      const covered = index.modules.reduce((s, m) => s + m.files.length, 0);
++      L.push(`${covered} arquivos de código caem em algum módulo; ${index.orphanFiles.length} ficaram fora de todos${index.orphanFiles.length ? ' (lista em `generated/repo-map.md`)' : ''}.`);
++      L.push('');
++      L.push('| Módulo | Arquivos | Testes | Doc |');
++      L.push('|---|---|---|---|');
++      for (const m of index.modules) {
++        const fm = readFrontMatter(path.join(p.modules, `${m.slug}.md`));
++        L.push(`| ${m.name} | ${m.files.length} | ${m.tests.length} | ${!fm ? 'sem doc' : `${fm.meta.revisado ? 'revisado' : 'rascunho'} no commit \`${fm.meta.source_commit}\``} |`);
++      }
++    } else L.push(`Config com ${cfg.modules.length} módulos propostos (status: ${cfg.status}); mapa ainda não gerado.`);
++    L.push('');
++  }
++  L.push('### Perguntas');
++  L.push('');
++  L.push(answers.length ? `${answers.filter((a) => a.answered).length} de ${answers.length} respondidas em \`.kb/perguntas.md\`.${(cfg?.openQuestions || []).length ? ` Em aberto na base: ${cfg.openQuestions.map((q) => q.id).join(', ')}.` : ''}` : 'Nenhuma pergunta gerada ainda.');
++  L.push('');
++  if (demandas.length) {
++    L.push('### Demandas analisadas (teste da base)');
++    L.push('');
++    L.push('| Demanda | Commit | Nota | Módulos | Pasta | Arquivo |');
++    L.push('|---|---|---|---|---|---|');
++    for (const d of demandas.slice().reverse()) L.push(`| [${d.titulo || d.id}](demandas/${d.id}/analise.md) | \`${d.commit || '?'}\` | ${d.nota ?? '—'} | ${d.acerto_modulos ?? '—'}% | ${d.acerto_pasta ?? '—'}% | ${d.acerto_arquivo ?? '—'}% |`);
++    L.push('');
++  }
++  if (last.eventos.length) {
++    L.push('### Linha do tempo');
++    L.push('');
++    for (const e of last.eventos.slice(-60)) L.push(`- ${e.hora} · ${e.msg}`);
++    L.push('');
++  }
++  if (last.eventos_git.length) {
++    L.push('### Commits e pushes desta execução');
++    L.push('');
++    for (const e of last.eventos_git) L.push(`- ${e.hora} · ${e.acao} · ${e.ok ? 'ok' : `falhou${e.detalhe ? `: ${e.detalhe}` : ''}`}`);
++    L.push('');
++  }
++  return L.join('\n') + '\n';
++}
+diff --git a/kb/lib/claude.mjs b/kb/lib/claude.mjs
+index 588bb08..dac7981 100644
+--- a/kb/lib/claude.mjs
++++ b/kb/lib/claude.mjs
+@@ -1,9 +1,55 @@
+-// Chamada à API da Anthropic (Messages API) sem dependências.
+-// Variáveis: ANTHROPIC_API_KEY (obrigatória), KB_MODEL, KB_API_URL (testes), KB_DRY_RUN=1.
++// Chamada à IA sem dependências, por um de dois caminhos:
++//   api          → Messages API da Anthropic, com ANTHROPIC_API_KEY (o padrão quando a chave existe)
++//   claude-code  → o Claude Code instalado na máquina (`claude -p`), com o login de quem roda e sem ferramentas
++// Variáveis: KB_BACKEND (api|claude-code; sem ela: api se houver chave, senão claude-code), ANTHROPIC_API_KEY,
++// KB_MODEL, KB_API_URL (testes), KB_CLAUDE_BIN (testes), KB_TIMEOUT_MIN (claude-code, padrão 20), KB_DRY_RUN=1.
++import os from 'node:os';
+ import path from 'node:path';
++import { spawn } from 'node:child_process';
+ import { writeFile } from './fsutil.mjs';
++import { noteUsage } from './audit.mjs';
+ 
+-export const DEFAULT_MODEL = 'claude-sonnet-5-5';
++export const DEFAULT_MODEL = 'claude-sonnet-5-6';
++
++export function backend() {
++  const b = process.env.KB_BACKEND || (process.env.ANTHROPIC_API_KEY ? 'api' : 'claude-code');
++  if (!['api', 'claude-code'].includes(b)) throw new Error(`KB_BACKEND deve ser api ou claude-code (veio "${b}").`);
++  return b;
++}
++
++// Modelo registrado nos docs: o que foi pedido, ou o padrão de cada caminho.
++export const modelLabel = () => process.env.KB_MODEL || (backend() === 'api' ? DEFAULT_MODEL : 'claude-code (modelo padrão do login)');
++
++// `claude -p` sem ferramentas: só gera texto a partir do prompt. Roda fora do repositório para não carregar o
++// CLAUDE.md, os hooks e as configurações do app.
++function askClaudeCode({ system, prompt, label }) {
++  const bin = process.env.KB_CLAUDE_BIN || 'claude';
++  const args = ['-p', '--output-format', 'json', '--tools', '', '--system-prompt', system, '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands'];
++  if (process.env.KB_MODEL) args.push('--model', process.env.KB_MODEL);
++  const timeoutMs = Number(process.env.KB_TIMEOUT_MIN || 20) * 60_000;
++  return new Promise((resolve, reject) => {
++    let out = '';
++    let err = '';
++    let child;
++    try { child = spawn(bin, args, { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }); }
++    catch (e) { reject(new Error(`Não consegui rodar o Claude Code ("${bin}"): ${e.message}`)); return; }
++    const timer = setTimeout(() => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5000); }, timeoutMs);
++    child.on('error', (e) => { clearTimeout(timer); reject(new Error(e.code === 'ENOENT' ? `Claude Code não encontrado ("${bin}"). Instale e faça login, ou use KB_BACKEND=api com ANTHROPIC_API_KEY.` : e.message)); });
++    child.stdout.on('data', (d) => (out += d));
++    child.stderr.on('data', (d) => (err += d));
++    child.on('close', (code, signal) => {
++      clearTimeout(timer);
++      let j = null;
++      try { j = JSON.parse(out.trim().split('\n').filter(Boolean).pop()); } catch {}
++      if (signal) return reject(new Error(`Claude Code parou em ${label} (${signal}; limite de ${timeoutMs / 60000} min por chamada).`));
++      if (!j) return reject(new Error(`Claude Code não devolveu JSON em ${label} (código ${code}): ${(err || out).trim().slice(0, 300)}`));
++      if (j.is_error || code !== 0) return reject(new Error(`Claude Code em ${label}: ${String(j.result || err || `código ${code}`).slice(0, 300)}`));
++      const usage = { input_tokens: (j.usage?.input_tokens || 0) + (j.usage?.cache_read_input_tokens || 0) + (j.usage?.cache_creation_input_tokens || 0), output_tokens: j.usage?.output_tokens || 0 };
++      resolve({ text: String(j.result || ''), usage, model: process.env.KB_MODEL || 'claude-code', cost: j.total_cost_usd || 0 });
++    });
++    child.stdin.end(prompt);
++  });
++}
+ 
+ export class DryRun extends Error {}
+ 
+@@ -16,8 +62,13 @@ export async function ask({ system, prompt, maxTokens = 8000, label = 'chamada',
+     writeFile(file, `# ${label}\nmodelo: ${model}\n\n## system\n\n${system}\n\n## prompt\n\n${prompt}\n`);
+     throw new DryRun(file);
+   }
++  if (backend() === 'claude-code') {
++    const r = await askClaudeCode({ system, prompt, label });
++    noteUsage(label, r.usage, { cost: r.cost });
++    return r;
++  }
+   const key = process.env.ANTHROPIC_API_KEY;
+-  if (!key) throw new Error('ANTHROPIC_API_KEY não definida. Use KB_DRY_RUN=1 para só gerar os prompts.');
++  if (!key) throw new Error('KB_BACKEND=api pede ANTHROPIC_API_KEY. Sem chave, use o login do Claude Code (tire KB_BACKEND) ou KB_DRY_RUN=1 para só gerar os prompts.');
+   const url = process.env.KB_API_URL || 'https://api.anthropic.com/v1/messages';
+ 
+   let lastErr;
+@@ -30,6 +81,7 @@ export async function ask({ system, prompt, maxTokens = 8000, label = 'chamada',
+     if (res.ok) {
+       const data = await res.json();
+       const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
++      noteUsage(label, data.usage || {});
+       return { text, usage: data.usage || {}, model: data.model || model };
+     }
+     const body = await res.text();
+diff --git a/kb/lib/config.mjs b/kb/lib/config.mjs
+index c653158..0d5ac71 100644
+--- a/kb/lib/config.mjs
++++ b/kb/lib/config.mjs
+@@ -9,6 +9,7 @@ import path from 'node:path';
+ import { readJSON, writeJSON, matchAny, slug } from './fsutil.mjs';
+ 
+ export const paths = (root) => ({
++  root,
+   kbDir: path.join(root, '.kb'),
+   config: path.join(root, '.kb', 'config.json'),
+   questions: path.join(root, '.kb', 'perguntas.md'),
+diff --git a/kb/lib/fsutil.mjs b/kb/lib/fsutil.mjs
+index 4ed8e81..715ca6f 100644
+--- a/kb/lib/fsutil.mjs
++++ b/kb/lib/fsutil.mjs
+@@ -5,7 +5,7 @@ import path from 'node:path';
+ 
+ // Sempre fora, mesmo que a config não diga: dependências, builds, binários e segredos.
+ export const ALWAYS_EXCLUDE = [
+-  '.git/**', 'node_modules/**', '**/node_modules/**', '.kb/prompts/**', '.kb/state/**',
++  '.git/**', 'node_modules/**', '**/node_modules/**', '.kb/**',
+   'build/**', '**/build/**', 'dist/**', '**/dist/**', '.dart_tool/**', '**/.dart_tool/**',
+   'ios/Pods/**', '**/Pods/**', '.gradle/**', '**/.gradle/**', '.expo/**', 'coverage/**',
+   '**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks',
+diff --git a/kb/lib/gitops.mjs b/kb/lib/gitops.mjs
+index a616eb2..05be2e9 100644
+--- a/kb/lib/gitops.mjs
++++ b/kb/lib/gitops.mjs
+@@ -4,10 +4,11 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { execFileSync } from 'node:child_process';
++import { noteGit } from './audit.mjs';
+ 
+ export const DEFAULT_BRANCH = 'kb/inicial';
+ // Tudo o que o kb escreve no repositório do app.
+-export const KB_PATHS = ['.kb/config.json', '.kb/perguntas.md', '.kb/descoberta.json', '.kb/pendente.json', 'docs/kb', '.claude/rules'];
++export const KB_PATHS = ['.kb/config.json', '.kb/perguntas.md', '.kb/descoberta.json', '.kb/pendente.json', '.kb/audit', 'docs/kb', '.claude/rules'];
+ 
+ function git(root, args, opts = {}) {
+   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+@@ -41,13 +42,18 @@ export function commitAndPush(root, { branch = DEFAULT_BRANCH, message, push = t
+   if (staged) {
+     git(root, ['-c', 'user.name=' + (process.env.KB_GIT_NAME || gitName(root) || 'kb'), '-c', 'user.email=' + (process.env.KB_GIT_EMAIL || gitEmail(root) || 'kb@localhost'), 'commit', '-q', '-m', message]);
+     sha = git(root, ['rev-parse', '--short=12', 'HEAD']);
++    noteGit(`commit ${sha} "${message}"`, true);
+   }
+   if (push) {
+-    try { git(root, ['push', '-q', '-u', 'origin', branch]); }
++    try { git(root, ['push', '-q', '-u', 'origin', branch]); noteGit(`push para origin/${branch}`, true); }
+     catch {
+       // Alguém mexeu na branch enquanto isso (ex.: respondeu mais perguntas): traz por cima e tenta de novo.
+-      try { git(root, ['pull', '-q', '--rebase', 'origin', branch]); git(root, ['push', '-q', '-u', 'origin', branch]); }
+-      catch (e) { throw new Error(`Commit feito, mas o push falhou (${(e.stderr || e.message).toString().trim().split('\n').pop()}). Rode \`git push -u origin ${branch}\` à mão.`); }
++      try { git(root, ['pull', '-q', '--rebase', 'origin', branch]); git(root, ['push', '-q', '-u', 'origin', branch]); noteGit(`push para origin/${branch} (depois de trazer a branch remota)`, true); }
++      catch (e) {
++        const why = (e.stderr || e.message).toString().trim().split('\n').pop();
++        noteGit(`push para origin/${branch}`, false, why);
++        throw new Error(`Commit feito, mas o push falhou (${why}). Rode \`git push -u origin ${branch}\` à mão.`);
++      }
+     }
+   }
+   return sha;
+diff --git a/kb/lib/questions.mjs b/kb/lib/questions.mjs
+index ab48ebb..de9f95e 100644
+--- a/kb/lib/questions.mjs
++++ b/kb/lib/questions.mjs
+@@ -4,23 +4,37 @@ import fs from 'node:fs';
+ const EMPTY = /^\s*(\(preencher\)|-|tbd|\?)?\s*$/i;
+ 
+ export function renderQuestions(questions, { repoName, commit, resume, branch } = {}) {
++  const groups = {};
++  for (const q of questions) (groups[q.para || q.for || 'time'] ||= []).push(q);
+   const head = `# Perguntas para montar a base de conhecimento${repoName ? ` · ${repoName}` : ''}
+ 
+-Geradas pelo \`kb start\`${commit ? ` no commit \`${commit}\`` : ''}. Responda quando puder, sem pressa:
++Geradas pelo \`kb start\`${commit ? ` no commit \`${commit}\`` : ''}. São ${questions.length} perguntas que o código sozinho não responde.
++Cada resposta vira parte da base que os agentes leem antes de mexer no app.
++
++## Como responder
+ 
+ ${branch
+-    ? `- **Neste arquivo, na branch \`${branch}\`:** abra no GitHub, clique no lápis, troque "(preencher)" pela resposta e faça commit direto na branch.\n`
+-    : '- **Na issue:** edite esta descrição e troque "(preencher)" pela resposta, ou comente `Q3: sua resposta`.\n- **No arquivo:** edite `.kb/perguntas.md` num PR.\n'}
+-Pergunta sem resposta não trava nada: a base sai com a melhor suposição e a pergunta fica listada como "em aberto".
+-Se uma pergunta não fizer sentido, responda "não se aplica" e diga o porquê.
+-${resume ? `\nQuando estiver bom, quem for rodar continua com:\n\n\`\`\`\n${resume}\n\`\`\`\n` : ''}
++    ? `1. Abra este arquivo no GitHub, na branch \`${branch}\`, e clique no lápis (Edit this file).
++2. Em cada pergunta, troque \`(preencher)\` pela resposta, na mesma linha ou nas linhas logo abaixo. Pode ser curta.
++3. Faça commit direto na branch \`${branch}\` (Commit changes). Várias pessoas podem responder, cada uma a sua parte.
++4. Avise quem roda o kb. Ele continua com o comando do fim desta seção, que busca o arquivo na branch.
++`
++    : `- **Na issue:** edite a descrição e troque "(preencher)" pela resposta, ou comente \`Q3: sua resposta\`.
++- **No arquivo:** edite \`.kb/perguntas.md\` num PR, trocando "(preencher)" pela resposta.
++`}
++- Não precisa responder tudo: pergunta sem resposta não trava nada. A base sai com a melhor suposição e a pergunta fica
++  listada como "em aberto" no \`docs/kb/INDEX.md\`. Quando a resposta vier, rode o kb de novo com \`--all\`.
++- Se uma pergunta não fizer sentido, responda "não se aplica" e diga o porquê.
++- Não escreva senhas, tokens nem dados de pacientes aqui: este arquivo fica no repositório.
++${resume ? `\nPara continuar depois das respostas:\n\n\`\`\`\n${resume}\n\`\`\`\n` : ''}
+ `;
+-  const body = questions.map((q, i) => {
+-    const id = q.id || `Q${i + 1}`;
+-    const opts = q.options?.length ? `\nOpções sugeridas: ${q.options.join(' · ')}` : '';
++  const body = Object.entries(groups).map(([who, qs]) => `## Para ${who}\n\n` + qs.map((q) => {
++    const id = q.id || `Q${questions.indexOf(q) + 1}`;
++    const opts = q.options?.length ? `\n_Opções sugeridas:_ ${q.options.join(' · ')}` : '';
+     const why = q.why ? `\n_Por que importa:_ ${q.why}` : '';
+-    return `### ${id} · ${q.question}${why}${opts}\n\n**Resposta:** (preencher)\n`;
+-  }).join('\n');
++    const assumed = q.assumed || q.suposicao ? `\n_Se ninguém responder, a base assume:_ ${q.assumed || q.suposicao}` : '';
++    return `### ${id} · ${q.question}${why}${assumed}${opts}\n\n**Resposta:** (preencher)\n`;
++  }).join('\n')).join('\n');
+   return head + body;
+ }
+ 
+@@ -31,7 +45,7 @@ export function parseAnswersText(txt) {
+     const [id, ...q] = titleLine.split(' · ');
+     const restTxt = rest.join('\n');
+     const i = restTxt.indexOf('**Resposta:**');
+-    const answer = i < 0 ? '' : restTxt.slice(i + '**Resposta:**'.length).trim();
++    const answer = i < 0 ? '' : restTxt.slice(i + '**Resposta:**'.length).split(/^## /m)[0].trim();
+     return { id: id.trim(), question: q.join(' · ').trim(), answer, answered: !EMPTY.test(answer) };
+   }).filter((a) => /^Q\d+$/.test(a.id));
+ }
+diff --git a/kb/stages/demand.mjs b/kb/stages/demand.mjs
+new file mode 100644
+index 0000000..b0a8b14
+--- /dev/null
++++ b/kb/stages/demand.mjs
+@@ -0,0 +1,272 @@
++// Estágio 6 · demanda mais recente: testa se a base basta para fazer uma demanda sem perguntar nada.
++// Pega o último merge na branch principal e, numa pasta separada da base (docs/kb/demandas/<data>-<sha>/):
++//   1. previsao.json   → às cegas: a IA lê só a base e o título/descrição do PR e diz onde mexeria e como
++//   2. pontuacao.json  → o kb compara a previsão com o que o merge mudou de verdade (sem IA), nota de 0 a 100
++//   3. contexto.md     → o que a demanda mudou (commits e arquivos), escrito só depois da previsão
++//   4. analise.md      → a IA lê a base, o diff e a previsão e diz o que a demanda fez, como, e o que faltou na base
++// A base geral não muda aqui: as lacunas ficam na análise, para o time decidir o que entra.
++import fs from 'node:fs';
++import path from 'node:path';
++import { execFileSync } from 'node:child_process';
++import { readJSON, writeJSON, writeFile, matchAny, slug, ALWAYS_EXCLUDE } from '../lib/fsutil.mjs';
++import { paths, loadConfig, moduleOf, isSensitive, readFrontMatter, writeFrontMatter } from '../lib/config.mjs';
++import { ask, parseJSON, DryRun, modelLabel } from '../lib/claude.mjs';
++import { redact } from '../lib/redact.mjs';
++import { note } from '../lib/audit.mjs';
++
++const MAX_CHARS = Number(process.env.KB_MAX_CHARS || 160_000);
++const KB_ONLY = (f) => f.startsWith('docs/kb/') || f.startsWith('.kb/') || f.startsWith('.claude/rules/');
++
++function git(root, args) {
++  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).trim();
++}
++const tryGit = (root, args) => { try { return git(root, args); } catch { return null; } };
++
++export function defaultBranchRef(root) {
++  const head = tryGit(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
++  if (head) return head;
++  for (const b of ['origin/main', 'origin/master', 'origin/develop', 'main', 'master', 'develop']) if (tryGit(root, ['rev-parse', '--verify', '--quiet', b])) return b;
++  return 'HEAD';
++}
++
++const changedOf = (root, from, to) => (tryGit(root, ['diff', '--name-only', '-M', from, to]) || '').split('\n').filter(Boolean);
++
++// Último merge da branch principal que mexeu em código (não só na base). Sem merges (squash), o último commit com
++// "(#123)" no título; sem isso, o último commit da branch.
++export function lastDemand(root, base = defaultBranchRef(root)) {
++  const merges = (tryGit(root, ['log', '--first-parent', '--merges', '-n', '30', '--format=%H', base]) || '').split('\n').filter(Boolean);
++  for (const sha of merges) {
++    const files = changedOf(root, `${sha}^1`, sha).filter((f) => !KB_ONLY(f));
++    if (files.length) return describe(root, sha, `${sha}^1`, 'merge', base);
++  }
++  const squash = (tryGit(root, ['log', '--first-parent', '-n', '50', '--format=%H%x09%s', base]) || '').split('\n').filter(Boolean);
++  for (const line of squash) {
++    const [sha, subject] = line.split('\t');
++    if (!/\(#\d+\)|Merge pull request|Merged in/.test(subject)) continue;
++    if (changedOf(root, `${sha}^`, sha).some((f) => !KB_ONLY(f))) return describe(root, sha, `${sha}^`, 'squash', base);
++  }
++  const tip = tryGit(root, ['rev-parse', base]);
++  if (!tip || !tryGit(root, ['rev-parse', '--verify', '--quiet', `${tip}^`])) return null;
++  return describe(root, tip, `${tip}^`, 'commit', base);
++}
++
++function describe(root, sha, parent, kind, base) {
++  const [date, subject, ...body] = git(root, ['show', '-s', '--format=%cs%n%s%n%b', sha]).split('\n');
++  const commits = kind === 'merge' ? (tryGit(root, ['log', '--format=%h %s', `${parent}..${sha}^2`]) || '').split('\n').filter(Boolean) : [`${sha.slice(0, 7)} ${subject}`];
++  const numstat = (tryGit(root, ['diff', '--numstat', '-M', parent, sha]) || '').split('\n').filter(Boolean).map((l) => {
++    const [add, del, ...f] = l.split('\t');
++    const file = f.join('\t').replace(/^(.*)\{(.*) => (.*)\}(.*)$/, '$1$3$4').replace(/^.* => /, '');
++    return { file, add: add === '-' ? null : Number(add), del: del === '-' ? null : Number(del) };
++  });
++  const pr = (subject.match(/#(\d+)/) || [])[1] || null;
++  // No merge do GitHub, o título do PR vem na primeira linha do corpo.
++  const bodyTxt = body.join('\n').trim();
++  const title = kind === 'merge' && /^Merge pull request/.test(subject) && bodyTxt ? bodyTxt.split('\n')[0] : subject;
++  return {
++    id: `${date}-${sha.slice(0, 7)}`, sha, short: sha.slice(0, 12), parent, kind, base, date, subject, title, pr,
++    description: kind === 'merge' && title !== subject ? bodyTxt.split('\n').slice(1).join('\n').trim() : bodyTxt,
++    commits, files: numstat.filter((f) => !KB_ONLY(f.file) && !matchAny(f.file, ALWAYS_EXCLUDE)),
++    added: (tryGit(root, ['diff', '--name-only', '--diff-filter=A', parent, sha]) || '').split('\n').filter(Boolean),
++  };
++}
++
++// O que a base tem, para os dois pedidos. Nunca inclui docs/kb/demandas (mostraria a resposta).
++// A base foi gerada do código atual, que já tem a demanda. Para a previsão não "colar", as linhas da base que citam
++// arquivos criados pela demanda (caminho ou nome) são tiradas dela (hide).
++function kbContext(root, budget, hide = []) {
++  const keys = [...new Set(hide.flatMap((f) => [f, path.posix.basename(f).replace(/\.[^.]+$/, '')]))].filter((k) => k.length >= 4);
++  const clean = (txt) => (keys.length ? txt.split('\n').filter((l) => !keys.some((k) => l.includes(k))).join('\n') : txt);
++  const p = paths(root);
++  const files = [];
++  const add = (rel) => { const f = path.join(root, rel); if (fs.existsSync(f)) files.push(rel); };
++  add('docs/kb/INDEX.md');
++  add('docs/kb/visao-geral.md');
++  add('docs/kb/generated/repo-map.md');
++  add('docs/kb/generated/telas.md');
++  add('docs/kb/generated/testes-map.md');
++  if (fs.existsSync(p.modules)) for (const f of fs.readdirSync(p.modules).sort()) if (f.endsWith('.md')) add(`docs/kb/modules/${f}`);
++  if (fs.existsSync(p.domain)) for (const f of fs.readdirSync(p.domain).sort()) if (f.endsWith('.md')) add(`docs/kb/domain/${f}`);
++  const parts = [];
++  let used = 0;
++  for (const rel of files) {
++    const txt = clean(fs.readFileSync(path.join(root, rel), 'utf8'));
++    const room = budget - used;
++    if (room < 2000) { parts.push(`\n### ${rel}\n(não coube)`); continue; }
++    const cut = txt.length > room ? txt.slice(0, room) + '\n… (cortado)' : txt;
++    parts.push(`\n### ${rel}\n${cut}`);
++    used += cut.length;
++  }
++  return { text: parts.join('\n'), files };
++}
++
++const norm = (s) => String(s || '').replace(/^\.?\//, '').replace(/\*+.*$/, '').replace(/\/+$/, '');
++const pct = (a, b) => (b ? Math.round((100 * a) / b) : null);
++
++export function score(cfg, demand, pred) {
++  const real = demand.files.map((f) => f.file);
++  const realMods = [...new Set(real.map((f) => moduleOf(cfg, f)).filter(Boolean))];
++  const predMods = new Set((pred.modulos || []).map((m) => slug(m)));
++  const predFiles = new Set((pred.arquivos || []).map(norm));
++  const predDirs = [...new Set([...(pred.pastas || []).map(norm), ...[...predFiles].map((f) => path.posix.dirname(f))])].filter((d) => d && d !== '.');
++  const fileHits = real.filter((f) => predFiles.has(f));
++  const dirHits = real.filter((f) => predDirs.some((d) => f === d || f.startsWith(d + '/')));
++  const modHits = realMods.filter((m) => predMods.has(m));
++  const r = {
++    commit: demand.short, titulo: demand.title, arquivos_reais: real.length, modulos_reais: realMods,
++    acerto_modulos: pct(modHits.length, realMods.length), acerto_pasta: pct(dirHits.length, real.length), acerto_arquivo: pct(fileHits.length, real.length),
++    previstos_que_nao_mudaram: [...predFiles].filter((f) => !real.includes(f)),
++    reais_nao_previstos: real.filter((f) => !dirHits.includes(f)),
++    confianca_da_previsao: pred.confianca || null,
++  };
++  const parts = [[r.acerto_modulos, 0.4], [r.acerto_pasta, 0.4], [r.acerto_arquivo, 0.2]].filter(([v]) => v != null);
++  const w = parts.reduce((s, [, k]) => s + k, 0);
++  r.nota = w ? Math.round(parts.reduce((s, [v, k]) => s + v * k, 0) / w) : null;
++  r.como_ler = 'Nota = 40% módulos certos + 40% arquivos na pasta certa + 20% arquivo exato, contra o que o merge mudou de verdade.';
++  return r;
++}
++
++const PRED_SYSTEM = `Você é um agente de código que vai começar uma demanda num repositório que nunca viu. Você não tem acesso
++ao código: só à base de conhecimento do time e ao título e à descrição da demanda. O objetivo é medir se a base basta.
++Responda em português do Brasil, só com um objeto JSON válido. Se a base não disser onde fica algo, diga isso em
++"o_que_faltou_na_base" em vez de chutar com confiança.`;
++
++const ANALYSIS_SYSTEM = `Você avalia se a base de conhecimento de um repositório bastou para uma demanda já feita.
++Recebe a base, a demanda (título, descrição, commits e diff), o que um agente previu só com a base e a pontuação.
++Escreva em português do Brasil, direto, citando arquivos. Nunca copie dados pessoais, de saúde ou segredos.
++Devolva só o markdown do corpo, começando por "# <título da demanda>", sem front-matter.
++
++Seções, nesta ordem:
++# <título>
++## O que a demanda fez     (para o usuário ou para o sistema, em 2 a 5 frases)
++## Como foi feita          (módulos e arquivos, a abordagem, padrões seguidos, testes incluídos)
++## O que a base previa     (resumo da previsão às cegas)
++## O que a base acertou
++## O que faltou na base    (lista: cada lacuna com o doc onde deveria estar e o texto sugerido em uma ou duas frases)
++## Nota de suficiência     (repita a nota e diga, em uma frase, se um agente faria esta demanda só com a base)`;
++
++function diffText(root, cfg, demand, budget) {
++  const files = demand.files.map((f) => f.file).filter((f) => !isSensitive(cfg, f));
++  const skipped = demand.files.map((f) => f.file).filter((f) => isSensitive(cfg, f));
++  if (!files.length) return { text: '', skipped };
++  let d = tryGit(root, ['diff', '-M', '--unified=3', demand.parent, demand.sha, '--', ...files]) || '';
++  if (d.length > budget) d = d.slice(0, budget) + '\n… (diff cortado pelo kb)';
++  return { text: d, skipped };
++}
++
++export async function demand(root, { base, force = false, log = console.log } = {}) {
++  const p = paths(root);
++  const cfg = loadConfig(root);
++  if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` e `kb resume` primeiro.');
++  const d = lastDemand(root, base || defaultBranchRef(root));
++  if (!d) { log('Demanda: não achei um merge nem um commit de código na branch principal para testar a base.'); note('demanda: nenhum merge encontrado'); return { none: true }; }
++  const dir = path.join(p.docs, 'demandas', d.id);
++  const prev = readJSON(path.join(dir, 'pontuacao.json'));
++  if (prev && !force) { log(`Demanda ${d.id} (${d.title}) já analisada: nota ${prev.nota ?? '—'}. Use --force para refazer.`); return { id: d.id, score: prev, skipped: true }; }
++  log(`Demanda mais recente: ${d.title} (${d.kind} ${d.short} em ${d.base}, ${d.files.length} arquivos).`);
++  note(`demanda: ${d.kind} ${d.short} "${d.title}" (${d.files.length} arquivos)`);
++
++  // 1. Às cegas.
++  const kb = kbContext(root, Math.floor(MAX_CHARS * 0.75), d.added);
++  const predPrompt = `Base de conhecimento:
++${kb.text}
++
++Demanda:
++- Título: ${d.title}
++- Descrição: ${d.description || '(sem descrição)'}
++
++Devolva:
++{
++  "modulos": ["slug dos módulos da base onde a mudança acontece"],
++  "arquivos": ["caminhos relativos à raiz que você mudaria ou criaria"],
++  "pastas": ["pastas onde a mudança acontece"],
++  "abordagem": "como você faria, em 3 a 6 frases",
++  "docs_usados": ["docs da base que te levaram até lá"],
++  "o_que_faltou_na_base": ["o que você precisaria saber e a base não diz"],
++  "confianca": "alta|media|baixa"
++}
++Os slugs dos módulos são: ${cfg.modules.map((m) => m.slug).join(', ')}.`;
++  let pred;
++  try {
++    const r = await ask({ system: PRED_SYSTEM, prompt: redact(predPrompt).text, maxTokens: 4000, label: `demanda-previsao-${d.id}`, root });
++    pred = parseJSON(r.text);
++  } catch (e) {
++    if (e instanceof DryRun) { log(`- demanda: prompt gravado em ${e.message}`); return { dryRun: e.message }; }
++    throw e;
++  }
++  writeJSON(path.join(dir, 'previsao.json'), { ...pred, base_lida: kb.files, gerado_em: new Date().toISOString(), gerado_por: modelLabel() });
++
++  // 2. Nota, sem IA.
++  const sc = score(cfg, d, pred);
++  sc.arquivos_criados_escondidos = d.added.length;
++  if (d.added.length) sc.observacao = `A base foi gerada do código atual, que já inclui esta demanda. Os ${d.added.length} arquivo(s) criados por ela foram tirados do que a previsão leu; os arquivos alterados continuam citados na base, o que deixa a nota um pouco otimista.`;
++  writeJSON(path.join(dir, 'pontuacao.json'), sc);
++  log(`  previsão às cegas: nota ${sc.nota ?? '—'} (módulos ${sc.acerto_modulos ?? '—'}%, pasta ${sc.acerto_pasta ?? '—'}%, arquivo ${sc.acerto_arquivo ?? '—'}%).`);
++  note(`demanda: nota ${sc.nota ?? '—'} da base`);
++
++  // 3. O que mudou de verdade (só agora vai para o disco).
++  writeFile(path.join(dir, 'contexto.md'), `<!-- gerado pelo kb demand -->
++# ${d.title}
++
++- **Commit:** \`${d.short}\` (${d.kind} em \`${d.base}\`, ${d.date})${d.pr ? ` · PR #${d.pr}` : ''}
++- **Arquivos de código mudados:** ${d.files.length}
++
++${d.description ? `## Descrição\n\n${d.description}\n\n` : ''}## Commits
++
++${d.commits.map((c) => `- ${c}`).join('\n') || '- (um só)'}
++
++## Arquivos
++
++| Arquivo | Módulo | + | − |
++|---|---|---|---|
++${d.files.map((f) => `| \`${f.file}\` | ${moduleOf(cfg, f.file) || 'fora de módulo'} | ${f.add ?? 'bin'} | ${f.del ?? 'bin'} |`).join('\n')}
++`);
++
++  // 4. Análise.
++  const diff = diffText(root, cfg, d, Math.floor(MAX_CHARS * 0.5));
++  const kbShort = kbContext(root, Math.floor(MAX_CHARS * 0.4));
++  const anPrompt = `Base de conhecimento:
++${kbShort.text}
++
++Demanda: ${d.title}${d.pr ? ` (PR #${d.pr})` : ''}
++Descrição: ${d.description || '(sem descrição)'}
++Commits:
++${d.commits.map((c) => `- ${c}`).join('\n')}
++
++Arquivos mudados (módulo):
++${d.files.map((f) => `- ${f.file} (${moduleOf(cfg, f.file) || 'fora de módulo'}) +${f.add ?? '?'} −${f.del ?? '?'}`).join('\n')}
++
++Diff:
++\`\`\`diff
++${diff.text}
++\`\`\`
++${diff.skipped.length ? `\nArquivos sensíveis fora do diff (não invente o conteúdo): ${diff.skipped.join(', ')}` : ''}
++
++Previsão às cegas:
++\`\`\`json
++${JSON.stringify(pred, null, 2)}
++\`\`\`
++
++Pontuação:
++\`\`\`json
++${JSON.stringify(sc, null, 2)}
++\`\`\``;
++  let body;
++  try {
++    const r = await ask({ system: ANALYSIS_SYSTEM, prompt: redact(anPrompt).text, maxTokens: 6000, label: `demanda-analise-${d.id}`, root });
++    body = r.text.trim().replace(/^```(?:markdown|md)?\n([\s\S]*)\n```$/, '$1');
++  } catch (e) {
++    if (e instanceof DryRun) { log(`- demanda: prompt gravado em ${e.message}`); return { dryRun: e.message, score: sc }; }
++    throw e;
++  }
++  const meta = { demanda: d.title, commit: d.short, nota: sc.nota, gerado_em: new Date().toISOString().slice(0, 10), gerado_por: modelLabel(), revisado: false };
++  writeFile(path.join(dir, 'analise.md'), writeFrontMatter(meta) + '\n' + body + '\n');
++  log(`  análise em docs/kb/demandas/${d.id}/analise.md`);
++  return { id: d.id, score: sc };
++}
++
++// Para o INDEX e a auditoria.
++export function listDemands(root) {
++  const d = path.join(paths(root).docs, 'demandas');
++  if (!fs.existsSync(d)) return [];
++  return fs.readdirSync(d).sort().map((id) => ({ id, ...readJSON(path.join(d, id, 'pontuacao.json'), {}), analise: readFrontMatter(path.join(d, id, 'analise.md')) ? `demandas/${id}/analise.md` : null }));
++}
+diff --git a/kb/stages/discover.mjs b/kb/stages/discover.mjs
+index 53a6ee4..111bcae 100644
+--- a/kb/stages/discover.mjs
++++ b/kb/stages/discover.mjs
+@@ -51,7 +51,7 @@ Devolva este JSON:
+   "exclude": ["globs a ignorar além de builds e dependências: código gerado, vendor, assets"],
+   "sensitive": ["globs de arquivos que nunca devem ir para a API: fixtures com dados reais, dumps, configs com segredo"],
+   "questions": [
+-    { "id": "Q1", "question": "pergunta objetiva", "why": "o que muda na base com a resposta", "options": ["opcional"] }
++    { "id": "Q1", "question": "pergunta objetiva, que dê para responder em uma ou duas frases", "why": "o que muda na base com a resposta", "assumed": "o que a base vai supor se ninguém responder", "para": "produto|tech lead|QA|dev", "options": ["opcional"] }
+   ]
+ }
+ 
+@@ -62,7 +62,9 @@ ordene do mais específico para o mais genérico (o primeiro glob que casa ganha
+ Regras para as perguntas: de 5 a 12, só o que muda a base. Cubra: confirmação da stack e dos comandos; se o recorte
+ de módulos faz sentido; onde mora a regra de negócio (app, backend, outro repo); quais dados de saúde ou pessoais
+ passam por quais partes (LGPD); como o QA testa hoje e onde ficam os fluxos Maestro; termos do domínio que o código
+-usa com outro nome; partes legadas ou em migração que os agentes devem evitar copiar.`;
++usa com outro nome; partes legadas ou em migração que os agentes devem evitar copiar; padrões de projeto que o time segue
++(estado, chamadas de API e GraphQL, erros, testes) e qual pasta é o melhor exemplo a copiar. Numere Q1, Q2… e diga
++para quem é cada pergunta.`;
+ }
+ 
+ export async function discover(root, { repoName = path.basename(path.resolve(root)), resumeHint, branch, log = console.log } = {}) {
+diff --git a/kb/stages/flow.mjs b/kb/stages/flow.mjs
+index 58892c4..56f1ad9 100644
+--- a/kb/stages/flow.mjs
++++ b/kb/stages/flow.mjs
+@@ -14,6 +14,9 @@ import { confirm } from './confirm.mjs';
+ import { map } from './map.mjs';
+ import { synthesize } from './synthesize.mjs';
+ import { check, renderCheck } from './check.mjs';
++import { overview } from './overview.mjs';
++import { demand } from './demand.mjs';
++import { note, save as saveAudit } from '../lib/audit.mjs';
+ import { paths, loadConfig } from '../lib/config.mjs';
+ import { writeJSON, readJSON } from '../lib/fsutil.mjs';
+ import { repoSlug, createIssue } from '../lib/github.mjs';
+@@ -28,7 +31,7 @@ function summary(lines) {
+   return md;
+ }
+ 
+-export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH, log = console.log } = {}) {
++export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH, noDemand = false, base, log = console.log } = {}) {
+   const channels = new Set(String(send).split(',').map((s) => s.trim()).filter((s) => s && s !== 'none'));
+   for (const c of channels) if (!['git', 'issue'].includes(c)) throw new Error(`--send aceita git, issue ou git,issue (veio "${c}").`);
+   const slugRepo = repoSlug(root, repo);
+@@ -43,7 +46,7 @@ export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH
+ 
+   if (!questions.length) {
+     log('A descoberta não gerou perguntas: seguindo direto para a base inicial.');
+-    return resume(root, { push: channels.has('git'), branch, log });
++    return resume(root, { push: channels.has('git'), branch, noDemand, base, log });
+   }
+ 
+   const pending = {
+@@ -92,7 +95,7 @@ export async function start(root, { send = 'none', repo, branch = DEFAULT_BRANCH
+   return { pending };
+ }
+ 
+-export async function resume(root, { answers, strict = false, all = false, push = false, branch, log = console.log } = {}) {
++export async function resume(root, { answers, strict = false, all = false, push = false, branch, noDemand = false, base, log = console.log } = {}) {
+   const cfg = loadConfig(root);
+   if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` primeiro.');
+   const pending = readJSON(pendingFile(root));
+@@ -110,7 +113,20 @@ export async function resume(root, { answers, strict = false, all = false, push
+     if (c.pending || c.dryRun) return c;
+   }
+   map(root, { log });
+-  await synthesize(root, { onlyMissing: !all, log });
++  note('mapa gerado; escrevendo os docs dos módulos');
++  // A cada módulo, commit e push: quem acompanha vê o andamento e, se parar, o próximo resume continua dali.
++  const checkpoint = (msg) => {
++    if (!push) return;
++    saveAudit(root);
++    try { commitAndPush(root, { branch: targetBranch, message: msg }); } catch (e) { log(`Aviso: ${e.message}`); }
++  };
++  await synthesize(root, { onlyMissing: !all, log, onModule: (m) => { map(root, { log: () => {} }); checkpoint(`kb: doc do módulo ${m.name}`); } });
++  map(root, { log: () => {} });
++  await overview(root, { log });
++  checkpoint('kb: visão geral');
++  if (!noDemand) {
++    try { await demand(root, { base, log }); } catch (e) { log(`Aviso: a análise da demanda mais recente falhou (${e.message}). A base segue sem ela.`); note(`demanda falhou: ${e.message}`); }
++  }
+   const index = map(root, { log });
+   const report = check(root);
+   const done = loadConfig(root);
+@@ -118,6 +134,7 @@ export async function resume(root, { answers, strict = false, all = false, push
+ 
+   let pushed = null;
+   if (push) {
++    saveAudit(root);
+     pushed = commitAndPush(root, { branch: targetBranch, message: `kb: base de conhecimento (${index.modules.length} módulos)` });
+     log(`Base publicada em origin/${targetBranch}${pushed ? ` (commit ${pushed})` : ' (nada novo para commitar)'}. Abra um PR dessa branch para revisão.`);
+   }
+diff --git a/kb/stages/map.mjs b/kb/stages/map.mjs
+index a4a37b9..79387e1 100644
+--- a/kb/stages/map.mjs
++++ b/kb/stages/map.mjs
+@@ -11,6 +11,7 @@ import { walk, readText, writeFile, writeJSON, matchAny } from '../lib/fsutil.mj
+ import { paths, loadConfig, moduleOf, readFrontMatter } from '../lib/config.mjs';
+ import { TEST_GLOBS, E2E_GLOBS } from '../lib/facts.mjs';
+ import { headCommit } from '../lib/git.mjs';
++import { listDemands } from './demand.mjs';
+ 
+ const CODE_EXT = /\.(m?[jt]sx?|cjs|dart|kt|kts|java|swift|py|go|rb|php|cs|vue|svelte)$/;
+ const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.dart', '/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
+@@ -217,13 +218,24 @@ o código é a verdade.
+ |---|---|---|---|
+ ${rows.join('\n')}
+ 
+-## Mapas gerados (sem IA, sempre atuais)
++${fs.existsSync(path.join(p.docs, 'visao-geral.md')) ? `**Antes de qualquer demanda, leia a [visão geral](visao-geral.md)**: stack, comandos, arquitetura, funcionalidades,
++padrões do repositório e o caminho típico de uma mudança.
++
++` : ''}## Mapas gerados (sem IA, sempre atuais)
+ 
+ - [Mapa do repositório](generated/repo-map.md): módulos, tamanho e dependências
+ - [Telas e rotas](generated/telas.md)
+ - [Testes por módulo](generated/testes-map.md)
+ 
+-${(cfg.openQuestions || []).length ? `## Perguntas em aberto\n\nA base foi montada com estas suposições até alguém responder (em \`.kb/perguntas.md\` ou na issue). Depois, rode \`kb resume --all\` de novo.\n\n${cfg.openQuestions.map((q) => `- **${q.id}** ${q.question}${q.assumed ? ` — _suposto:_ ${q.assumed}` : ''}`).join('\n')}\n\n` : ''}## Domínio
++${(cfg.openQuestions || []).length ? `## Perguntas em aberto\n\nA base foi montada com estas suposições até alguém responder (em \`.kb/perguntas.md\` ou na issue). Depois, rode \`kb resume --all\` de novo.\n\n${cfg.openQuestions.map((q) => `- **${q.id}** ${q.question}${q.assumed ? ` — _suposto:_ ${q.assumed}` : ''}`).join('\n')}\n\n` : ''}${(() => { const ds = listDemands(p.root); return ds.length ? `## Demandas usadas para testar a base
++
++Cada uma foi prevista às cegas só com esta base e comparada com o que o merge mudou ([como ler a nota](AUDIT.md)).
++
++| Demanda | Nota | Análise |
++|---|---|---|
++${ds.slice().reverse().map((d) => `| ${d.titulo || d.id} (\`${d.commit || ''}\`) | ${d.nota ?? '—'} | ${d.analise ? `[análise](${d.analise})` : '—'} |`).join('\n')}
++
++` : ''; })()}## Domínio
+ 
+ ${domainDocs.map((f) => `- [${f.replace(/\.md$/, '')}](domain/${f})`).join('\n') || '- (ainda vazio: glossário e LGPD são criados no `kb resume`)'}
+ `;
+diff --git a/kb/stages/overview.mjs b/kb/stages/overview.mjs
+new file mode 100644
+index 0000000..248b303
+--- /dev/null
++++ b/kb/stages/overview.mjs
+@@ -0,0 +1,82 @@
++// Estágio 5 · visão geral: um doc só, por cima dos módulos, com o que um agente precisa para começar qualquer
++// demanda sem perguntar: stack e comandos, arquitetura, funcionalidades e onde moram, padrões que valem para o
++// repositório todo e o caminho típico de uma mudança. A IA lê a config, o mapa e os docs dos módulos (não o código).
++import fs from 'node:fs';
++import path from 'node:path';
++import { readJSON, writeFile } from '../lib/fsutil.mjs';
++import { paths, loadConfig, readFrontMatter, writeFrontMatter } from '../lib/config.mjs';
++import { ask, DryRun, modelLabel } from '../lib/claude.mjs';
++import { redact } from '../lib/redact.mjs';
++import { headCommit } from '../lib/git.mjs';
++import { note } from '../lib/audit.mjs';
++
++export const OVERVIEW = 'visao-geral.md';
++
++const SYSTEM = `Você escreve a visão geral da base de conhecimento de um repositório, para agentes de código (Claude Code),
++devs e QA. Ela é o primeiro doc que um agente lê antes de qualquer demanda. Escreva em português do Brasil, direto.
++
++Regras:
++- Use só o que vem nos docs dos módulos, no mapa e na config. Cite o doc ou o arquivo de onde tirou cada ponto.
++- O que não der para afirmar vai para "Perguntas em aberto".
++- Nunca copie dados pessoais, de saúde ou segredos.
++- Devolva só o markdown do corpo, começando por "# Visão geral", sem front-matter.
++
++Seções, nesta ordem:
++# Visão geral
++## O produto            (o que o app faz, para quem, em 3 a 5 frases)
++## Stack e comandos     (linguagens, frameworks, gerenciador; comandos para instalar, rodar, testar, lint)
++## Arquitetura          (como o repositório se divide, como as partes conversam: app, backend, GraphQL, serviços)
++## Funcionalidades      (tabela: funcionalidade · módulo · onde começar a ler)
++## Padrões do repositório (o que vale em todo lugar: estrutura de pastas, estado, chamadas de API, erros, nomes,
++                          testes; com o arquivo de exemplo de cada padrão e o legado a não copiar)
++## Como uma demanda costuma ser feita (passo a passo genérico: ler o doc do módulo, onde mexer, que testes escrever,
++                          que comandos rodar, o que conferir antes do PR)
++## Dados sensíveis      (onde passam dados pessoais e de saúde e o cuidado de cada caso)
++## Perguntas em aberto`;
++
++export async function overview(root, { log = console.log } = {}) {
++  const p = paths(root);
++  const cfg = loadConfig(root);
++  const index = readJSON(path.join(p.generated, 'index.json'));
++  if (!cfg || !index) throw new Error('Sem config ou mapa. Rode `kb resume` (ou `kb map`) antes.');
++  const target = path.join(p.docs, OVERVIEW);
++  const existing = readFrontMatter(target);
++  if (existing?.meta.revisado === true) { log('Visão geral já revisada por uma pessoa: mantida como está.'); return { skipped: 'revisado' }; }
++
++  const docs = index.modules.map((m) => {
++    const fm = readFrontMatter(path.join(p.modules, `${m.slug}.md`));
++    return fm ? `\n### docs/kb/modules/${m.slug}.md\n${fm.body.slice(0, 14_000)}` : `\n### ${m.name}\n(sem doc ainda)`;
++  }).join('\n');
++  const mapView = index.modules.map((m) => ({ name: m.name, slug: m.slug, description: m.description, paths: m.paths, files: m.files.length, tests: m.tests.length, dependsOn: Object.keys(m.dependsOn), screens: m.screens.slice(0, 15).map((s) => s.tela) }));
++  const prompt = `Config:
++\`\`\`json
++${JSON.stringify({ repo: cfg.repoName, stack: cfg.stack, lgpd: cfg.lgpd || [], legacy: cfg.legacy || [], notes: cfg.notes || [], perguntas_em_aberto: cfg.openQuestions || [] }, null, 2)}
++\`\`\`
++
++Mapa dos módulos:
++\`\`\`json
++${JSON.stringify(mapView, null, 2)}
++\`\`\`
++Arquivos fora de qualquer módulo: ${index.orphanFiles.length}
++
++Docs dos módulos:
++${docs}
++${existing ? `\nVisão geral atual (atualize, preserve o que as pessoas escreveram):\n\n${existing.body}\n` : ''}`;
++
++  const { text: safe } = redact(prompt);
++  let body;
++  try {
++    const r = await ask({ system: SYSTEM, prompt: safe, maxTokens: 8000, label: 'overview', root });
++    body = r.text.trim().replace(/^```(?:markdown|md)?\n([\s\S]*)\n```$/, '$1');
++  } catch (e) {
++    if (e instanceof DryRun) { log(`- visão geral: prompt gravado em ${e.message}`); return { dryRun: e.message }; }
++    throw e;
++  }
++  const meta = { doc: 'visao-geral', source_commit: headCommit(root), gerado_em: new Date().toISOString().slice(0, 10), gerado_por: modelLabel(), revisado: false };
++  writeFile(target, writeFrontMatter(meta) + '\n' + body + '\n');
++  log(`Visão geral ${existing ? 'atualizada' : 'criada'} em docs/kb/${OVERVIEW}.`);
++  note(`visão geral ${existing ? 'atualizada' : 'criada'}`);
++  return { written: target };
++}
++
++export const hasOverview = (root) => fs.existsSync(path.join(paths(root).docs, OVERVIEW));
+diff --git a/kb/stages/synthesize.mjs b/kb/stages/synthesize.mjs
+index 172a952..5eccac2 100644
+--- a/kb/stages/synthesize.mjs
++++ b/kb/stages/synthesize.mjs
+@@ -4,7 +4,8 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import { readText, readJSON, writeFile } from '../lib/fsutil.mjs';
+ import { paths, loadConfig, isSensitive, readFrontMatter, writeFrontMatter } from '../lib/config.mjs';
+-import { ask, DryRun } from '../lib/claude.mjs';
++import { ask, DryRun, modelLabel } from '../lib/claude.mjs';
++import { note } from '../lib/audit.mjs';
+ import { redact } from '../lib/redact.mjs';
+ import { headCommit } from '../lib/git.mjs';
+ 
+@@ -30,6 +31,11 @@ Seções, nesta ordem:
+ ## Como funciona         (fluxo principal, estados, chamadas a API/serviços)
+ ## Regras de negócio     (lista; cada regra com o arquivo onde está)
+ ## Dependências          (usa / é usado por, e o que quebra se mudar)
++## Padrões de código     (como o código deste módulo é escrito: organização das pastas, componentes, estado,
++                          chamadas de API e GraphQL, tratamento de erro, nomes; cite um arquivo que sirva de exemplo
++                          para copiar e diga o que não copiar)
++## Como fazer uma mudança aqui (passo a passo para uma demanda típica neste módulo: que arquivos criar ou mudar,
++                          em que ordem, que testes escrever e que comando rodar para conferir)
+ ## Dados sensíveis       (que categorias de dado passam aqui e o cuidado necessário; "nenhum identificado" se for o caso)
+ ## Como testar           (testes existentes, fluxos e2e, o que falta cobrir, como rodar)
+ ## Armadilhas            (o que um agente erraria aqui; legado a não copiar)
+@@ -65,7 +71,7 @@ function domainContext(p) {
+     .map((f) => `\n### docs/kb/domain/${f}\n${fs.readFileSync(path.join(p.domain, f), 'utf8').slice(0, 12_000)}`).join('\n');
+ }
+ 
+-export async function synthesize(root, { modules: only, log = console.log, onlyMissing = false } = {}) {
++export async function synthesize(root, { modules: only, log = console.log, onlyMissing = false, onModule } = {}) {
+   const p = paths(root);
+   const cfg = loadConfig(root);
+   if (!cfg) throw new Error('Sem .kb/config.json. Rode `kb start` e `kb resume` primeiro.');
+@@ -124,12 +130,14 @@ ${skipped.length ? `\nArquivos que não couberam ou foram excluídos (não inven
+       donos: existing?.meta.donos || mod?.owners || [],
+       source_commit: commit,
+       gerado_em: new Date().toISOString().slice(0, 10),
+-      gerado_por: process.env.KB_MODEL || 'claude-sonnet-5-5',
++      gerado_por: modelLabel(),
+       revisado: false,
+       score: null,
+     };
+     writeFile(docPath, writeFrontMatter(meta) + '\n' + body + '\n');
+     log(`- ${info.name}: doc ${existing ? 'atualizado' : 'criado'}${hits ? ` (${hits} trecho(s) mascarado(s))` : ''}.`);
++    note(`doc do módulo ${info.name} ${existing ? 'atualizado' : 'criado'} (${info.files.length} arquivos${skipped.length ? `, ${skipped.length} de fora por tamanho ou sensibilidade` : ''})`);
++    if (onModule) onModule(info); // ex.: commit e push a cada módulo, para a execução poder ser retomada e acompanhada
+   }
+   return results;
+ }
+diff --git a/package.json b/package.json
+index b85b801..ffe453e 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "agents-ola-doutor",
+-  "version": "0.1.0",
++  "version": "0.2.0",
+   "description": "Ferramentas de IA para o time do Olá Doutor: base de conhecimento do código (kb) e agentes.",
+   "type": "module",
+   "private": true,
+diff --git a/test/kb.test.mjs b/test/kb.test.mjs
+index 6b0591b..bd7bfab 100644
+--- a/test/kb.test.mjs
++++ b/test/kb.test.mjs
+@@ -32,6 +32,7 @@ const DISCOVERY = {
+   ],
+ };
+ let noQuestions = false;
++let failModule = null; // nome de um módulo cujo doc a API simulada recusa
+ 
+ function makeRepo() {
+   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-'));
+@@ -65,12 +66,17 @@ async function kb(root, args, env = {}) {
+ function anthropic(j, res) {
+   calls.push(j);
+   const prompt = j.messages[0].content;
++  if (failModule && prompt.includes(`Módulo: **${failModule}**`)) { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":{"message":"falha simulada"}}'); return; }
+   let text;
+   if (/engenheiro de software sênior mapeando/.test(j.system)) text = '```json\n' + JSON.stringify(noQuestions ? { ...DISCOVERY, questions: [] } : DISCOVERY) + '\n```';
+   else if (/fecha a configuração/.test(j.system)) {
+     const open = /\(sem resposta\)/.test(prompt) ? [{ id: 'Q2', question: 'Quais dados de saúde o app mostra?', assumed: 'nome e histórico' }] : [];
+     text = JSON.stringify({ ...DISCOVERY, glossary: [{ termo: 'Consulta', significado: 'atendimento marcado', no_codigo: 'agendamento' }], lgpd: [{ dado: 'nome do paciente', onde: ['pacientes'], cuidado: 'não logar' }], legacy: [], notes: [], open_questions: open });
+-  } else { const name = (prompt.match(/Módulo: \*\*(.+?)\*\*/) || [])[1]; text = `# ${name}\n\n## Propósito\nDoc de teste.\n`; }
++  } else if (/agente de código que vai começar uma demanda/.test(j.system)) {
++    text = JSON.stringify({ modulos: ['agendamento'], arquivos: ['src/features/agendamento/regras.ts'], pastas: ['src/features/agendamento'], abordagem: 'Mudar a regra de antecedência.', docs_usados: ['docs/kb/modules/agendamento.md'], o_que_faltou_na_base: ['onde fica a tela de confirmação'], confianca: 'media' });
++  } else if (/avalia se a base de conhecimento/.test(j.system)) text = '# Demanda de teste\n\n## O que a demanda fez\nMudou a regra.\n';
++  else if (/visão geral da base de conhecimento/.test(j.system)) text = '# Visão geral\n\n## O produto\nApp de teste.\n';
++  else { const name = (prompt.match(/Módulo: \*\*(.+?)\*\*/) || [])[1]; text = `# ${name}\n\n## Propósito\nDoc de teste.\n`; }
+   res.writeHead(200, { 'content-type': 'application/json' });
+   res.end(JSON.stringify({ content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 5 }, model: j.model }));
+ }
+@@ -263,7 +269,7 @@ test('assíncrono pelo próprio repo: start --send git → colega responde na br
+   const touched = execFileSync('git', ['--git-dir', remote, 'diff', '--name-only', 'main', 'kb/inicial'], { encoding: 'utf8' }).trim().split('\n');
+   assert.ok(touched.every((f) => /^(\.kb\/|docs\/kb\/|\.claude\/rules\/kb-)/.test(f)), `só arquivos do kb entram nos commits: ${touched.join(', ')}`);
+   const log = execFileSync('git', ['--git-dir', remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
+-  assert.match(log, /^kb: base de conhecimento \(3 módulos\)\nresponde Q1\nkb: 2 perguntas/);
++  assert.match(log, /^kb: fim da execução \S+ \(resume\)\nkb: base de conhecimento \(3 módulos\)\nkb: visão geral\n(kb: doc do módulo \w+\n){3}kb: início da execução \S+ \(resume\)\nresponde Q1\nkb: fim da execução \S+ \(start\)\nkb: 2 perguntas[^\n]*\nkb: início da execução \S+ \(start\)/);
+ });
+ 
+ test('start --send git recusa se houver mudanças fora do kb', async () => {
+@@ -298,3 +304,129 @@ test('dry-run grava o prompt e não chama a API', async () => {
+   assert.equal(calls.length, before);
+   assert.ok(fs.readdirSync(path.join(r.root, '.kb/prompts')).some((f) => f.includes('discover')));
+ });
++
++
++// ---------- auditoria, visão geral, demanda mais recente, retomada e Claude Code ----------
++
++function withRemoteAndMerge() {
++  const r = makeRepo();
++  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-remote-'));
++  tmp.push(remote);
++  execFileSync('git', ['init', '-q', '--bare', remote]);
++  r.sh('remote', 'set-url', 'origin', remote);
++  r.sh('branch', '-M', 'main');
++  // Uma demanda de verdade: branch, dois arquivos, merge com a mensagem do GitHub.
++  r.sh('checkout', '-qb', 'feat/antecedencia');
++  r.write('src/features/agendamento/regras.ts', 'export const ANTECEDENCIA_MINIMA_HORAS = 48;\n');
++  r.write('src/features/agendamento/ConfirmacaoScreen.tsx', 'export function ConfirmacaoScreen() { return null; }\n');
++  r.commit('feat(agenda): antecedência de 48h');
++  r.sh('checkout', '-q', 'main');
++  r.sh('-c', 'user.email=t@t', '-c', 'user.name=t', 'merge', '--no-ff', '-q', '-m', 'Merge pull request #7 from souz4-my/feat/antecedencia\n\nAntecedência mínima de 48h para marcar consulta', 'feat/antecedencia');
++  r.sh('push', '-q', '-u', 'origin', 'main');
++  r.sh('remote', 'set-head', 'origin', 'main');
++  r.sh('config', 'user.name', 'Yuri');
++  r.sh('config', 'user.email', 'y@y');
++  return { ...r, remote, show: (ref) => execFileSync('git', ['--git-dir', remote, 'show', ref], { encoding: 'utf8' }) };
++}
++
++test('auditoria com push no início e no fim, visão geral, padrões e a demanda mais recente', async () => {
++  const r = withRemoteAndMerge();
++  await kb(r.root, ['start', '--send', 'git']);
++  const audit1 = r.show('kb/inicial:docs/kb/AUDIT.md');
++  assert.match(audit1, /\*\*Comando exato:\*\* `kb start --send git --root /);
++  assert.match(audit1, /git user\.name `Yuri`/);
++  assert.match(audit1, /\| --send \| `git` \|/);
++  assert.match(audit1, /\| src\/ \| \d+ \|/, 'pastas da raiz varridas');
++  assert.match(audit1, /### Estrutura de pastas/);
++  assert.match(audit1, /ANTHROPIC_API_KEY \| `definida \(valor não registrado\)`/);
++  const log1 = execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
++  assert.match(log1, /kb: início da execução \S+ \(start\)/, 'push logo no início');
++  const q = r.show('kb/inicial:.kb/perguntas.md');
++  assert.match(q, /## Como responder/);
++  assert.match(q, /## Para /);
++
++  calls = [];
++  const out = await kb(r.root, ['resume', '--push']);
++  assert.match(out, /Demanda mais recente: Antecedência mínima de 48h para marcar consulta/);
++  assert.match(calls.find((c) => /Módulo: \*\*Agendamento\*\*/.test(c.messages[0].content)).system, /## Padrões de código[\s\S]*## Como fazer uma mudança aqui/);
++  const pred = calls.find((c) => /agente de código que vai começar uma demanda/.test(c.system)).messages[0].content;
++  assert.doesNotMatch(pred, /ConfirmacaoScreen/, 'a previsão às cegas não vê os arquivos da demanda');
++  assert.match(pred, /docs\/kb\/modules\/agendamento\.md/);
++  const tree = execFileSync('git', ['--git-dir', r.remote, 'ls-tree', '-r', '--name-only', 'kb/inicial'], { encoding: 'utf8' });
++  assert.match(tree, /docs\/kb\/visao-geral\.md/);
++  const dem = tree.match(/docs\/kb\/demandas\/([^/]+)\/pontuacao\.json/)[1];
++  for (const f of ['previsao.json', 'contexto.md', 'analise.md']) assert.match(tree, new RegExp(`docs/kb/demandas/${dem}/${f.replace('.', '\\.')}`));
++  const sc = JSON.parse(r.show(`kb/inicial:docs/kb/demandas/${dem}/pontuacao.json`));
++  assert.equal(sc.arquivos_reais, 2);
++  assert.equal(sc.acerto_modulos, 100);
++  assert.equal(sc.acerto_pasta, 100);
++  assert.equal(sc.acerto_arquivo, 50);
++  assert.equal(sc.nota, 90);
++  assert.match(r.show(`kb/inicial:docs/kb/demandas/${dem}/contexto.md`), /PR #7/);
++  const audit2 = r.show('kb/inicial:docs/kb/AUDIT.md');
++  assert.match(audit2, /\| \S+ \| `kb resume --push --root [^`]+` \| Yuri/);
++  assert.match(audit2, /\| \S+ \| `kb start --send git --root [^`]+` \| Yuri/);
++  assert.match(audit2, /### Demandas analisadas[\s\S]*\| 90 \|/);
++  assert.match(audit2, /### Commits e pushes desta execução[\s\S]*push para origin\/kb\/inicial · ok/);
++  assert.match(audit2, /\*\*Situação:\*\* concluída/);
++  const index = r.show('kb/inicial:docs/kb/INDEX.md');
++  assert.match(index, /\[visão geral\]\(visao-geral\.md\)/);
++  assert.match(index, /## Demandas usadas para testar a base/);
++  const log2 = execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
++  assert.match(log2, /kb: doc do módulo Agendamento/);
++  const touched = execFileSync('git', ['--git-dir', r.remote, 'diff', '--name-only', 'main', 'kb/inicial'], { encoding: 'utf8' }).trim().split('\n');
++  assert.ok(touched.every((f) => /^(\.kb\/|docs\/kb\/|\.claude\/rules\/kb-)/.test(f)), touched.join(', '));
++  for (const f of touched.filter((x) => x.startsWith('.kb/audit/'))) assert.doesNotMatch(r.show(`kb/inicial:${f}`), /"teste"|gh-teste/, 'nenhuma chave na auditoria');
++
++  // Rodar de novo não refaz a mesma demanda.
++  const again = await kb(r.root, ['demand']);
++  assert.match(again, /já analisada: nota 90/);
++});
++
++test('falha no meio fica na auditoria e no remoto; o resume seguinte continua do que falta', async () => {
++  const r = withRemoteAndMerge();
++  await kb(r.root, ['start', '--send', 'git']);
++  failModule = 'Pacientes';
++  await assert.rejects(kb(r.root, ['resume', '--push']));
++  failModule = null;
++  const audit = r.show('kb/inicial:docs/kb/AUDIT.md');
++  assert.match(audit, /\*\*Situação:\*\* falhou \(API 400/);
++  assert.match(execFileSync('git', ['--git-dir', r.remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' }), /kb: execução \S+ falhou\n(.*\n)*kb: doc do módulo Agendamento/);
++  calls = [];
++  await kb(r.root, ['resume', '--push']);
++  const synth = calls.filter((c) => /Módulo: \*\*/.test(c.messages[0].content)).map((c) => c.messages[0].content.match(/Módulo: \*\*(.+?)\*\*/)[1]);
++  assert.deepEqual(synth, ['Pacientes', 'Compartilhado'], 'Agendamento já estava pronto e não foi refeito');
++  assert.match(r.show('kb/inicial:docs/kb/AUDIT.md'), /\*\*Situação:\*\* concluída/);
++});
++
++test('sem chave da API, usa o login do Claude Code (claude -p sem ferramentas)', async () => {
++  const r = withRemoteAndMerge();
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-claude-'));
++  tmp.push(dir);
++  const fake = path.join(dir, 'claude.mjs');
++  // Simula o `claude -p`: lê o prompt da entrada, o system dos argumentos e repassa à API simulada.
++  fs.writeFileSync(fake, `import fs from 'node:fs';
++const args = process.argv.slice(2);
++fs.appendFileSync(${JSON.stringify(path.join(dir, 'args.log'))}, JSON.stringify({ args: args.filter((a, i) => args[i - 1] !== '--system-prompt'), cwd: process.cwd() }) + '\\n');
++const system = args[args.indexOf('--system-prompt') + 1];
++const prompt = fs.readFileSync(0, 'utf8');
++const res = await fetch(process.env.KB_API_URL, { method: 'POST', body: JSON.stringify({ model: 'x', system, messages: [{ role: 'user', content: prompt }] }) });
++const j = await res.json();
++console.log(JSON.stringify({ type: 'result', is_error: false, result: j.content[0].text, usage: { input_tokens: 7, output_tokens: 3 }, total_cost_usd: 0.002 }));
++`);
++  const bin = path.join(dir, 'claude');
++  fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
++  noQuestions = true;
++  try { await kb(r.root, ['start', '--send', 'git'], { ANTHROPIC_API_KEY: '', KB_CLAUDE_BIN: bin }); }
++  finally { noQuestions = false; }
++  const runs = fs.readFileSync(path.join(dir, 'args.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
++  assert.ok(runs.length >= 5, 'descoberta, confirmação, módulos, visão geral e demanda');
++  for (const c of runs) {
++    assert.deepEqual(c.args.slice(0, 5), ['-p', '--output-format', 'json', '--tools', '']);
++    assert.notEqual(fs.realpathSync(c.cwd), fs.realpathSync(r.root), 'roda fora do repositório');
++  }
++  const audit = r.show('kb/inicial:docs/kb/AUDIT.md');
++  assert.match(audit, /ANTHROPIC_API_KEY \| `não definida`/);
++  assert.match(audit, /custo informado US\$ 0\.0\d/);
++  assert.match(r.show('kb/inicial:docs/kb/modules/agendamento.md'), /gerado_por: "claude-code \(modelo padrão do login\)"/);
++});
+-- 
+2.43.0
+
