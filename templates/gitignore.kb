@@ -1,0 +1,4 @@
+# Acrescente ao .gitignore do repositório do app
+.kb/state/
+.kb/prompts/
+.kb-tool/

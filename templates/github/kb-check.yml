@@ -1,0 +1,41 @@
+# Copie para .github/workflows/kb-check.yml no repositório do app (ola-doutor).
+#
+# Em cada PR: diz quais docs da base ficam desatualizados com a mudança. Não bloqueia o merge;
+# troque `--strict` para falhar o check se quiser exigir doc atualizado.
+name: kb · conferir base de conhecimento
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: ${{ !startsWith(github.head_ref, 'kb/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: souz4-my/agents-ola-doutor
+          token: ${{ secrets.AGENTS_REPO_TOKEN }}
+          path: .kb-tool
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Módulos tocados e estado dos docs
+        run: |
+          if [ ! -f .kb/config.json ]; then echo "Base ainda não configurada." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          MODS=$(node .kb-tool/kb/bin/kb.mjs changed "origin/${{ github.base_ref }}..HEAD")
+          {
+            echo "## Base de conhecimento"
+            echo
+            echo "Este PR mexe em: \`${MODS:-nenhum módulo mapeado}\`. Depois do merge, o workflow kb-update abre um PR atualizando esses docs."
+            echo
+            node .kb-tool/kb/bin/kb.mjs check
+          } >> "$GITHUB_STEP_SUMMARY"

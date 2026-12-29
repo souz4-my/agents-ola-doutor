@@ -1,0 +1,127 @@
+# Copie para .github/workflows/kb-update.yml no repositório do app (ola-doutor).
+#
+# A cada merge na main: regenera os mapas, reescreve os docs dos módulos que o merge tocou
+# e abre um PR "kb: …" para uma pessoa revisar. Nada entra na main sem revisão.
+#
+# Segredos necessários no repositório do app:
+#   ANTHROPIC_API_KEY   chave da API da Anthropic da MySmartClinic
+#   AGENTS_REPO_TOKEN   token (fine-grained, só leitura de Contents) do repositório agents-ola-doutor
+name: kb · atualizar base de conhecimento
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/kb/**'
+      - '.kb/**'
+      - '.claude/rules/kb-*.md'
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: 'Módulos para reescrever (ex.: agendamento,pacientes). Vazio = só os tocados pelo último commit.'
+        required: false
+      all:
+        description: 'Reescrever todos os módulos'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: kb-update
+  cancel-in-progress: false
+
+jobs:
+  kb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Código do app (histórico completo, para comparar commits)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ferramenta kb
+        uses: actions/checkout@v4
+        with:
+          repository: souz4-my/agents-ola-doutor
+          token: ${{ secrets.AGENTS_REPO_TOKEN }}
+          path: .kb-tool
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Config existe?
+        run: |
+          if [ ! -f .kb/config.json ]; then
+            echo "::error::Sem .kb/config.json. Rode kb discover / kb confirm localmente e faça merge antes de ligar este workflow."
+            exit 1
+          fi
+
+      - name: Mapas (sem IA)
+        run: node .kb-tool/kb/bin/kb.mjs map
+
+      - name: Quais módulos este merge tocou
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+          ALL_IN: ${{ inputs.all }}
+          MODS_IN: ${{ inputs.modules }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ "$ALL_IN" = "true" ]; then echo "modules=__all__" >> "$GITHUB_OUTPUT";
+            elif [ -n "$MODS_IN" ]; then
+              # só letras minúsculas, números, hífen e vírgula: o valor vem de um formulário
+              case "$MODS_IN" in *[!a-z0-9,-]*) echo "::error::Use só slugs separados por vírgula"; exit 1;; esac
+              echo "modules=$MODS_IN" >> "$GITHUB_OUTPUT"
+            else node .kb-tool/kb/bin/kb.mjs changed "HEAD~1..HEAD" --github-output; fi
+          else
+            node .kb-tool/kb/bin/kb.mjs changed "${BEFORE}..${GITHUB_SHA}" --github-output
+          fi
+
+      - name: Docs dos módulos (com IA)
+        if: steps.changed.outputs.modules != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODS: ${{ steps.changed.outputs.modules }}
+        run: |
+          if [ "$MODS" = "__all__" ]; then
+            node .kb-tool/kb/bin/kb.mjs synthesize --all
+          else
+            node .kb-tool/kb/bin/kb.mjs synthesize --modules "$MODS"
+          fi
+
+      - name: Estado da base
+        run: |
+          {
+            echo "## Base de conhecimento"
+            echo
+            echo "Módulos reescritos: \`${{ steps.changed.outputs.modules || 'nenhum' }}\`"
+            echo
+            node .kb-tool/kb/bin/kb.mjs check
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -rf .kb-tool .kb/prompts .kb/state
+
+      - name: Abrir PR para revisão
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: kb/${{ github.sha }}
+          delete-branch: true
+          commit-message: 'kb: atualiza base após ${{ github.sha }}'
+          title: "kb: atualiza base de conhecimento (${{ steps.changed.outputs.modules || 'mapas' }})"
+          body: |
+            Atualização automática da base de conhecimento depois do merge de ${{ github.sha }}.
+
+            - Mapas em `docs/kb/generated/` são gerados sem IA a partir do código.
+            - Docs em `docs/kb/modules/` foram reescritos pela IA para: `${{ steps.changed.outputs.modules || 'nenhum' }}`.
+
+            **Antes de aprovar:** leia o diff dos docs de módulo. Corrija o que estiver errado direto neste PR
+            e mude `revisado: false` para `revisado: true` no topo de cada doc que você conferiu.
+          labels: kb
+          add-paths: |
+            docs/kb/**
+            .claude/rules/kb-*.md
