@@ -226,6 +226,52 @@ test('assíncrono por issue: start --send issue → time responde na issue e em 
   assert.ok(fs.existsSync(path.join(r.root, 'docs/kb/modules/pacientes.md')));
 });
 
+test('assíncrono pelo próprio repo: start --send git → colega responde na branch → resume --push', async () => {
+  const r = makeRepo();
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-remote-'));
+  tmp.push(remote);
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  r.sh('remote', 'set-url', 'origin', remote);
+  r.sh('push', '-q', 'origin', 'HEAD:main');
+
+  let out = await kb(r.root, ['start', '--send', 'git']);
+  assert.match(out, /Perguntas publicadas em origin\/kb\/inicial/);
+  assert.equal(r.sh('rev-parse', '--abbrev-ref', 'HEAD').trim(), 'kb/inicial');
+  const onRemote = execFileSync('git', ['--git-dir', remote, 'show', 'kb/inicial:.kb/perguntas.md'], { encoding: 'utf8' });
+  assert.match(onRemote, /na branch `kb\/inicial`/);
+  assert.match(execFileSync('git', ['--git-dir', remote, 'show', 'kb/inicial:.kb/pendente.json'], { encoding: 'utf8' }), /"branch": "kb\/inicial"/);
+
+  // Um colega responde a Q1 direto na branch, de outra máquina.
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-colega-'));
+  tmp.push(other);
+  execFileSync('git', ['clone', '-q', '-b', 'kb/inicial', remote, other]);
+  const f = path.join(other, '.kb/perguntas.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('**Resposta:** (preencher)', '**Resposta:** respondido pelo colega'));
+  execFileSync('git', ['-C', other, '-c', 'user.email=c@c', '-c', 'user.name=colega', 'commit', '-qam', 'responde Q1']);
+  execFileSync('git', ['-C', other, 'push', '-q', 'origin', 'kb/inicial']);
+
+  calls = [];
+  out = await kb(r.root, ['resume', '--push']);
+  assert.match(out, /Respostas lidas de origin\/kb\/inicial:\.kb\/perguntas\.md/);
+  assert.match(out, /1 de 2 perguntas respondidas/);
+  assert.match(out, /Base publicada em origin\/kb\/inicial/);
+  assert.match(calls.find((c) => /fecha a configuração/.test(c.system)).messages[0].content, /respondido pelo colega/);
+  const tree = execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'kb/inicial'], { encoding: 'utf8' });
+  assert.match(tree, /docs\/kb\/modules\/agendamento\.md/);
+  assert.match(tree, /\.claude\/rules\/kb-agendamento\.md/);
+  assert.doesNotMatch(tree, /\.kb\/pendente\.json/, 'pendência sai da branch depois do resume');
+  const touched = execFileSync('git', ['--git-dir', remote, 'diff', '--name-only', 'main', 'kb/inicial'], { encoding: 'utf8' }).trim().split('\n');
+  assert.ok(touched.every((f) => /^(\.kb\/|docs\/kb\/|\.claude\/rules\/kb-)/.test(f)), `só arquivos do kb entram nos commits: ${touched.join(', ')}`);
+  const log = execFileSync('git', ['--git-dir', remote, 'log', '--format=%s', 'kb/inicial'], { encoding: 'utf8' });
+  assert.match(log, /^kb: base de conhecimento \(3 módulos\)\nresponde Q1\nkb: 2 perguntas/);
+});
+
+test('start --send git recusa se houver mudanças fora do kb', async () => {
+  const r = makeRepo();
+  r.write('src/services/api.ts', 'export const api = { mudou: true };\n');
+  await assert.rejects(kb(r.root, ['start', '--send', 'git']), /mudanças fora do kb/);
+});
+
 test('resume por link de arquivo no GitHub (blob) e start sem perguntas segue direto', async () => {
   const r = makeRepo();
   await kb(r.root, ['start']);

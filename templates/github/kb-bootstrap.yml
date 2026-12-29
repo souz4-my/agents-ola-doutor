@@ -1,16 +1,17 @@
 # Copie para .github/workflows/kb-bootstrap.yml no repositório do app (ola-doutor).
 #
-# Monta a base de conhecimento inicial sem ninguém no terminal, em duas pontas assíncronas:
+# Monta a base de conhecimento inicial sem ninguém no terminal, usando o próprio repositório como canal:
 #
 #   1. Actions › "kb · base inicial" › Run workflow › etapa = start
-#      Descobre a stack, abre uma issue "kb: N perguntas…" e um PR rascunho na branch kb/inicial.
+#      Descobre a stack, faz commit de .kb/perguntas.md na branch kb/inicial, abre um PR rascunho
+#      dessa branch e uma issue avisando o time, com o link para editar o arquivo.
 #
-#   2. O time responde na issue quando puder (editando a descrição ou comentando "Q3: resposta")
-#      e FECHA a issue. Fechar a issue dispara o resume sozinho. Também dá para rodar à mão:
-#      Run workflow › etapa = resume (opcionalmente com o link de outro arquivo de respostas).
+#   2. O time responde quando puder: abre .kb/perguntas.md na branch kb/inicial pelo GitHub (lápis),
+#      troca "(preencher)" pelas respostas e faz commit direto na branch. Quando estiver bom, FECHA a issue.
+#      Fechar a issue dispara o resume sozinho (ou rode à mão: etapa = resume).
 #
-#   O resume fecha a config, gera os mapas e os docs dos módulos e atualiza o PR kb/inicial.
-#   Pergunta sem resposta não trava: vira "pergunta em aberto" na base.
+#   O resume busca as respostas em kb/inicial, gera os mapas e os docs dos módulos, faz commit na mesma
+#   branch e tira o PR do rascunho. Pergunta sem resposta não trava: vira "pergunta em aberto" na base.
 #
 # Segredos: ANTHROPIC_API_KEY e AGENTS_REPO_TOKEN (os mesmos do kb-update).
 name: kb · base inicial
@@ -19,13 +20,10 @@ on:
   workflow_dispatch:
     inputs:
       etapa:
-        description: 'start = gerar perguntas · resume = montar a base com as respostas'
+        description: 'start = gerar e publicar as perguntas · resume = montar a base com as respostas'
         type: choice
         options: [start, resume]
         default: start
-      answers:
-        description: 'Só no resume: link da issue, link de um arquivo no GitHub ou caminho no repo. Vazio = a issue aberta pelo start.'
-        required: false
       todos:
         description: 'Só no resume: reescrever todos os docs (use quando chegarem respostas novas)'
         type: boolean
@@ -42,9 +40,14 @@ concurrency:
   group: kb-bootstrap
   cancel-in-progress: false
 
+env:
+  BRANCH: kb/inicial
+  KB_GIT_NAME: github-actions[bot]
+  KB_GIT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
 jobs:
   kb:
-    # Pelo formulário, ou quando fecham uma issue com a etiqueta kb aberta pelo start.
+    # Pelo formulário, ou quando fecham a issue "kb: …" aberta pelo start.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'kb') && startsWith(github.event.issue.title, 'kb: '))
@@ -53,9 +56,11 @@ jobs:
     env:
       ETAPA: ${{ github.event_name == 'issues' && 'resume' || inputs.etapa }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Código do app (start parte da main; resume parte da branch kb/inicial)
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ (github.event_name == 'issues' || inputs.etapa == 'resume') && 'kb/inicial' || '' }}
 
       - name: Ferramenta kb
         uses: actions/checkout@v4
@@ -68,72 +73,57 @@ jobs:
         with:
           node-version: 22
 
-      - name: Start · descobrir e enviar perguntas
+      - name: Start · descobrir e publicar as perguntas em kb/inicial
         if: env.ETAPA == 'start'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node .kb-tool/kb/bin/kb.mjs start --send issue
+        run: node .kb-tool/kb/bin/kb.mjs start --send git,issue --branch "$BRANCH"
 
-      - name: Resume · recuperar o estado do start (branch kb/inicial)
-        if: env.ETAPA == 'resume'
-        run: |
-          if git ls-remote --exit-code --heads origin kb/inicial >/dev/null; then
-            git fetch -q origin kb/inicial
-            git checkout origin/kb/inicial -- .kb
-          fi
-          if [ ! -f .kb/config.json ]; then echo "::error::Sem .kb/config.json: rode a etapa start primeiro."; exit 1; fi
-
-      - name: Resume · montar a base com as respostas
+      - name: Resume · montar a base e publicar em kb/inicial
         if: env.ETAPA == 'resume'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ANSWERS_IN: ${{ github.event_name == 'issues' && github.event.issue.html_url || inputs.answers }}
           TODOS: ${{ inputs.todos }}
         run: |
-          ARGS=""
-          if [ -n "$ANSWERS_IN" ]; then
-            # o valor vem de um formulário: só link https ou caminho simples, sem espaços
-            case "$ANSWERS_IN" in *[!A-Za-z0-9._/:#?=%-]*) echo "::error::Fonte de respostas inválida"; exit 1;; esac
-            ARGS="--answers $ANSWERS_IN"
-          fi
+          ARGS="--push --branch $BRANCH"
           if [ "$TODOS" = "true" ]; then ARGS="$ARGS --all"; fi
           node .kb-tool/kb/bin/kb.mjs resume $ARGS
 
-      - name: Limpar arquivos temporários
-        run: rm -rf .kb-tool .kb/prompts .kb/state
-
       - name: PR da base inicial
-        id: pr
-        uses: peter-evans/create-pull-request@v7
-        with:
-          branch: kb/inicial
-          commit-message: 'kb: base inicial (${{ env.ETAPA }})'
-          title: 'kb: base de conhecimento inicial'
-          draft: ${{ env.ETAPA == 'start' }}
-          body: |
-            Base de conhecimento inicial do código, montada pelo `kb`.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "A descoberta não publicou nada em $BRANCH."; exit 0
+          fi
+          PR=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url')
+          if [ -z "$PR" ]; then
+            PR=$(gh pr create --head "$BRANCH" --draft \
+              --title "kb: base de conhecimento inicial" \
+              --body-file - <<'EOF'
+          Base de conhecimento inicial do código, montada pelo `kb`.
 
-            - **start:** `.kb/config.json` (stack e módulos propostos) e `.kb/perguntas.md`. As perguntas estão
-              numa issue `kb: …`. Responda lá quando puder e feche a issue: isso dispara o resto sozinho.
-            - **resume:** mapas em `docs/kb/generated/`, docs dos módulos em `docs/kb/modules/`, regras em `.claude/rules/`.
+          1. **Perguntas:** responda em `.kb/perguntas.md` nesta branch (lápis no GitHub, commit direto aqui).
+             Quando estiver bom, feche a issue `kb: …`. Isso dispara o resto sozinho.
+          2. **Base:** depois disso entram aqui os mapas (`docs/kb/generated/`), os docs dos módulos
+             (`docs/kb/modules/`) e as regras (`.claude/rules/kb-*.md`), e o PR sai do rascunho.
 
-            **Antes de aprovar:** confira os globs de cada módulo em `.kb/config.json`, leia os docs dos módulos,
-            corrija o que estiver errado aqui mesmo e mude `revisado: false` para `revisado: true` no que conferiu.
-            Perguntas ainda em aberto aparecem em `docs/kb/INDEX.md`.
+          **Antes de aprovar:** confira os globs de cada módulo em `.kb/config.json`, leia os docs dos módulos,
+          corrija o que estiver errado aqui mesmo e mude `revisado: false` para `revisado: true` no que conferiu.
+          Perguntas ainda em aberto aparecem em `docs/kb/INDEX.md`.
 
-            Depois do merge, copie `kb-update.yml` e `kb-check.yml` para manter a base atualizada a cada PR aprovado.
-          labels: kb
-          add-paths: |
-            .kb/**
-            docs/kb/**
-            .claude/rules/kb-*.md
+          Depois do merge, copie `kb-update.yml` e `kb-check.yml` para manter a base atualizada a cada PR aprovado.
+          EOF
+            )
+          fi
+          echo "PR: $PR" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ETAPA" = "resume" ]; then gh pr ready "$PR" || true; fi
+          echo "PR_URL=$PR" >> "$GITHUB_ENV"
 
       - name: Avisar na issue
-        if: github.event_name == 'issues' && steps.pr.outputs.pull-request-url
+        if: github.event_name == 'issues'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ github.event.issue.number }}
-          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
-        run: gh issue comment "$ISSUE" --body "Respostas lidas. A base inicial está no PR $PR_URL para revisão."
+        run: gh issue comment "$ISSUE" --body "Respostas lidas de \`$BRANCH\`. A base inicial está no PR $PR_URL para revisão."

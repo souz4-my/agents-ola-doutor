@@ -22,32 +22,39 @@ Os agentes chegam até ela por três caminhos: o `CLAUDE.md` aponta para `docs/k
 planejamento e de teste leem os mapas antes de abrir o código. A regra é sempre a mesma: a base diz onde olhar, o código
 é a verdade.
 
-## Como o kb roda: assíncrono, em duas pontas
+## Como o kb roda: assíncrono, usando o próprio repositório
 
-Ninguém precisa estar olhando quando o script roda. Ele para onde precisa de gente e continua depois:
+Ninguém precisa estar olhando quando o script roda. Ele publica as perguntas no repositório, para, e continua
+depois buscando as respostas de lá:
 
 ```
-kb start ──▶ perguntas em .kb/perguntas.md (e numa issue)      ··· o time responde quando puder ···
-                                                                                    │
-kb resume --answers <issue | link do arquivo | caminho> ◀───────────────────────────┘
-   └─▶ fecha a config ─▶ mapas (sem IA) ─▶ docs dos módulos (IA) ─▶ PR para revisão
+kb start --send git ──▶ commit + push de .kb/perguntas.md na branch kb/inicial
+                                     │
+                 ··· o time responde editando o arquivo na branch, pelo GitHub, quando puder ···
+                                     │
+kb resume --push ◀───────────────────┘  busca as respostas em origin/kb/inicial
+   └─▶ fecha a config ─▶ mapas (sem IA) ─▶ docs dos módulos (IA) ─▶ commit + push em kb/inicial ─▶ PR
 
 depois, a cada PR aprovado na main: kb-update.yml ─▶ PR "kb: …" com os docs dos módulos tocados
 ```
 
-- **`kb start [--send issue]`**: descobre a stack e propõe os módulos. Se tiver dúvidas, grava `.kb/perguntas.md`,
-  abre uma issue `kb: N perguntas…` (com `--send issue`) e para. Se não tiver dúvidas, já segue e monta a base.
-- **O time responde quando puder**: editando a descrição da issue (troca "(preencher)" pela resposta), comentando
-  `Q3: resposta`, ou editando o arquivo num PR.
-- **`kb resume`**: lê as respostas que houver, de qualquer uma destas fontes:
-  - `--answers https://github.com/<dono>/<repo>/issues/12` (descrição + comentários)
-  - `--answers https://github.com/<dono>/<repo>/blob/<branch>/.kb/perguntas.md` (funciona em repo privado com token)
-  - `--answers caminho/local.md`
-  - sem `--answers`: a issue aberta pelo `start`, ou `.kb/perguntas.md`
+- **`kb start --send git`**: descobre a stack e propõe os módulos. Se tiver dúvidas, grava `.kb/perguntas.md`,
+  faz commit **só dos arquivos do kb** numa branch (`kb/inicial`, ou `--branch outra`) e dá push. Usa as credenciais
+  git de quem roda (`gh auth login`, SSH, ou o token do Actions). Se não tiver dúvidas, já segue e monta a base.
+  Com `--send git,issue` também abre uma issue avisando o time, com o link para editar o arquivo.
+  Recusa rodar se houver outras mudanças não commitadas no repositório, para não misturar nada.
+- **O time responde quando puder**: abre `.kb/perguntas.md` na branch pelo GitHub, clica no lápis, troca "(preencher)"
+  pela resposta e faz commit direto na branch. Várias pessoas podem responder, cada uma a sua parte.
+- **`kb resume --push`**: traz a branch atualizada, lê as respostas que houver, monta a base e faz commit e push na
+  mesma branch. Daí é abrir (ou atualizar) o PR `kb/inicial` para revisão.
 
   **Pergunta sem resposta não trava**: a IA assume o mais provável, a pergunta vira "em aberto" no `INDEX.md` e nos
-  docs dos módulos afetados. Quando chegar a resposta, `kb resume --all` reescreve os docs. Use `--strict` se quiser
-  parar enquanto faltar resposta.
+  docs dos módulos afetados. Quando chegar a resposta, `kb resume --all --push` reescreve os docs. Use `--strict` se
+  quiser parar enquanto faltar resposta.
+
+Outras fontes de resposta também funcionam no `--answers`: `git:<branch>[:<arquivo>]`, o link de uma issue
+(descrição + comentários `Q3: resposta`, quando o start usou só `--send issue`), o link de um arquivo no GitHub
+(`…/blob/<branch>/.kb/perguntas.md`) ou um caminho local.
 
 O que vai para a API em cada etapa:
 
@@ -65,37 +72,37 @@ Os estágios também rodam avulsos (`discover`, `confirm`, `map`, `synthesize`),
 
 1. No repositório do app, crie os segredos `ANTHROPIC_API_KEY` e `AGENTS_REPO_TOKEN` (ver tabela abaixo).
 2. Copie [`templates/github/kb-bootstrap.yml`](templates/github/kb-bootstrap.yml) para `.github/workflows/`.
-3. **Actions › kb · base inicial › Run workflow › etapa = start.** O workflow abre a issue com as perguntas e um
-   PR rascunho na branch `kb/inicial` com a config proposta.
-4. O time responde na issue quando puder e **fecha a issue**. Fechar dispara o resume sozinho: a base inicial
-   entra no mesmo PR `kb/inicial` e o workflow comenta na issue com o link.
-   Dá para rodar o resume à mão também (etapa = resume), com outro link de respostas ou com "todos" para reescrever.
+3. **Actions › kb · base inicial › Run workflow › etapa = start.** O workflow publica as perguntas na branch
+   `kb/inicial`, abre um PR rascunho dela e uma issue `kb: …` com o link para editar o arquivo.
+4. O time responde no arquivo, na branch, quando puder, e **fecha a issue**. Fechar dispara o resume sozinho: a base
+   inicial entra na mesma branch, o PR sai do rascunho e o workflow comenta na issue com o link.
+   Dá para rodar o resume à mão também (etapa = resume, com "todos" para reescrever os docs depois de respostas novas).
 5. Revise o PR (globs dos módulos em `.kb/config.json` e os docs), marque `revisado: true` no que conferiu e faça merge.
 6. Copie `kb-update.yml` e `kb-check.yml` para manter a base atualizada (seção abaixo).
 
 ## Base inicial pelo terminal (na máquina de um dev da MySmartClinic)
 
-Pré-requisitos: Node 20 ou mais novo, git, a chave da API da Anthropic da empresa e, para abrir a issue,
-`GITHUB_TOKEN` (ou `GH_TOKEN`; com o GitHub CLI: `export GH_TOKEN=$(gh auth token)`). Não há dependências para instalar.
+Pré-requisitos: Node 20 ou mais novo, git com acesso de escrita ao repositório do app (por exemplo `gh auth login`)
+e a chave da API da Anthropic da empresa. Não há dependências para instalar.
 
 ```bash
 git clone https://github.com/souz4-my/agents-ola-doutor
-cd ola-doutor && git checkout -b kb/inicial
+cd ola-doutor && git checkout main && git pull
 export ANTHROPIC_API_KEY=...
-export GH_TOKEN=$(gh auth token)
 KB="node ../agents-ola-doutor/kb/bin/kb.mjs"
 
 KB_DRY_RUN=1 $KB start              # opcional: grava em .kb/prompts/ o que sairia, sem chamar a API
-$KB start --send issue              # descobre, abre a issue e para
+$KB start --send git                # descobre, publica as perguntas em origin/kb/inicial e para
+#   (com --send git,issue também abre uma issue; precisa de GH_TOKEN=$(gh auth token))
 
-# ...dias depois, com as respostas que houver:
-$KB resume                          # usa a issue aberta pelo start
-$KB check
+# ...dias depois, de qualquer máquina com o repo:
+git checkout kb/inicial
+$KB resume --push                   # busca as respostas, monta a base e publica na mesma branch
+gh pr create --head kb/inicial --title "kb: base de conhecimento inicial"
 ```
 
-Depois: cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app, acrescente
-[`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore` e abra o PR `kb/inicial` com `.kb/`, `docs/kb/`
-e `.claude/rules/kb-*.md`.
+Depois: cole o bloco de [`templates/CLAUDE.kb.md`](templates/CLAUDE.kb.md) no `CLAUDE.md` do app e acrescente
+[`templates/gitignore.kb`](templates/gitignore.kb) ao `.gitignore`.
 
 ## Manter atualizada a cada PR aprovado: GitHub Actions
 
@@ -114,7 +121,7 @@ Segredos no repositório do app (Settings › Secrets and variables › Actions)
 | `ANTHROPIC_API_KEY` | chamar a API na descoberta, na confirmação e nos docs |
 | `AGENTS_REPO_TOKEN` | baixar este repositório; token fine-grained só com leitura de *Contents* em `agents-ola-doutor` |
 
-O `GITHUB_TOKEN` do próprio workflow já basta para abrir a issue, ler as respostas e abrir os PRs.
+O `GITHUB_TOKEN` do próprio workflow já basta para publicar na branch `kb/inicial`, abrir a issue e os PRs.
 Os workflows ignoram mudanças em `docs/kb/**` e `.kb/**`, então o merge de um PR `kb: …` não dispara outro ciclo.
 Cada merge abre o seu PR (`kb/<sha>`); se dois PRs mexerem no mesmo doc, faça merge do mais antigo primeiro.
 
@@ -164,7 +171,8 @@ O Olá Doutor lida com dados de saúde. O kb foi feito para mandar o mínimo:
 | `ANTHROPIC_API_KEY` | — | obrigatória fora do dry-run |
 | `KB_MODEL` | `claude-sonnet-5-5` | modelo usado nos três estágios com IA |
 | `KB_DRY_RUN` | — | `1` grava os prompts e não chama a API |
-| `GITHUB_TOKEN` / `GH_TOKEN` | — | abrir a issue e ler respostas em links privados do GitHub (só é enviado para o GitHub) |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | só para `--send issue` e para ler links privados do GitHub (o token só vai para o GitHub). O canal git usa as credenciais do próprio git |
+| `KB_GIT_NAME` / `KB_GIT_EMAIL` | o `user.name`/`user.email` do git | autor dos commits que o kb faz |
 | `KB_MAX_CHARS` | `160000` | quanto código de um módulo vai num pedido; o que passa disso vai só com as declarações |
 
 Na config (`.kb/config.json`) dá para ajustar à mão: `modules` (nome, `paths` em glob, `owners`; o primeiro glob que

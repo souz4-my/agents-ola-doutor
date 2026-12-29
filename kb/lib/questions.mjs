@@ -3,14 +3,14 @@ import fs from 'node:fs';
 
 const EMPTY = /^\s*(\(preencher\)|-|tbd|\?)?\s*$/i;
 
-export function renderQuestions(questions, { repoName, commit, resume } = {}) {
+export function renderQuestions(questions, { repoName, commit, resume, branch } = {}) {
   const head = `# Perguntas para montar a base de conhecimento${repoName ? ` · ${repoName}` : ''}
 
 Geradas pelo \`kb start\`${commit ? ` no commit \`${commit}\`` : ''}. Responda quando puder, sem pressa:
 
-- **Na issue:** edite esta descrição e troque "(preencher)" pela resposta, ou comente \`Q3: sua resposta\`.
-- **No arquivo:** edite \`.kb/perguntas.md\` num PR.
-
+${branch
+    ? `- **Neste arquivo, na branch \`${branch}\`:** abra no GitHub, clique no lápis, troque "(preencher)" pela resposta e faça commit direto na branch.\n`
+    : '- **Na issue:** edite esta descrição e troque "(preencher)" pela resposta, ou comente `Q3: sua resposta`.\n- **No arquivo:** edite `.kb/perguntas.md` num PR.\n'}
 Pergunta sem resposta não trava nada: a base sai com a melhor suposição e a pergunta fica listada como "em aberto".
 Se uma pergunta não fizer sentido, responda "não se aplica" e diga o porquê.
 ${resume ? `\nQuando estiver bom, quem for rodar continua com:\n\n\`\`\`\n${resume}\n\`\`\`\n` : ''}

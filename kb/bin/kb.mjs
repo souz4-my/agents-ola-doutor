@@ -15,12 +15,15 @@ import { parseAnswers } from '../lib/questions.mjs';
 const HELP = `kb — base de conhecimento do código
 
 Fluxo assíncrono (o normal):
-  start [--send issue] [--repo dono/repo]
-                      descobre a stack e propõe módulos; se houver perguntas, grava .kb/perguntas.md,
-                      opcionalmente abre uma issue com elas, e para. Sem perguntas, já monta a base.
-  resume [--answers <arquivo | link do arquivo no GitHub | link da issue>] [--strict] [--all]
-                      lê as respostas (as que houver), fecha a config, gera mapas e docs dos módulos.
-                      Sem --answers usa a issue aberta pelo start ou .kb/perguntas.md.
+  start [--send git | issue | git,issue] [--branch kb/inicial] [--repo dono/repo]
+                      descobre a stack e propõe módulos; se houver perguntas, grava .kb/perguntas.md e envia:
+                        git   = commit e push na branch (o time edita o arquivo lá, pelo GitHub)
+                        issue = abre uma issue (com git, a issue só aponta para o arquivo)
+                      e para. Sem perguntas, já monta a base.
+  resume [--answers <fonte>] [--push] [--strict] [--all]
+                      busca as respostas (as que houver) de onde o start mandou, fecha a config,
+                      gera mapas e docs dos módulos. --push faz commit e push da base na mesma branch.
+                      Fontes: git:<branch>[:<arquivo>] · link da issue · link do arquivo no GitHub · caminho.
                       --strict para se faltar resposta; --all reescreve todos os docs (para novas respostas).
 
 Estágios avulsos, em ordem:
@@ -85,8 +88,8 @@ async function main() {
 
   switch (cmd) {
     case 'discover': await discover(root); break;
-    case 'start': await start(root, { send: args.send || 'none', repo: args.repo }); break;
-    case 'resume': await resume(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict, all: !!args.all }); break;
+    case 'start': await start(root, { send: args.send || 'none', repo: args.repo, branch: typeof args.branch === 'string' ? args.branch : undefined }); break;
+    case 'resume': await resume(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict, all: !!args.all, push: !!args.push, branch: typeof args.branch === 'string' ? args.branch : undefined }); break;
     case 'confirm': await confirm(root, { answers: typeof args.answers === 'string' ? args.answers : undefined, strict: !!args.strict }); break;
     case 'map': map(root); break;
     case 'synthesize': {

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { readFromRemote } from './gitops.mjs';
 
 const API = () => process.env.KB_GITHUB_API || 'https://api.github.com';
 const token = () => process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
@@ -47,6 +48,13 @@ export async function createIssue(repo, { title, body, labels = [] }) {
 
 // Lê o texto das respostas de: caminho local, issue do GitHub, arquivo no GitHub (blob ou raw) ou outra URL https.
 export async function loadAnswersText(src, root) {
+  if (src.startsWith('git:')) {
+    // git:<branch>[:<arquivo>] — lê de origin/<branch> com as credenciais git de quem roda.
+    const [, ...rest] = src.split(':');
+    const file = rest.length > 1 ? rest.pop() : '.kb/perguntas.md';
+    const branch = rest.join(':');
+    return { text: readFromRemote(root, branch, file), from: `origin/${branch}:${file}` };
+  }
   if (!/^https?:\/\//.test(src)) {
     const p = path.isAbsolute(src) ? src : path.join(root, src);
     if (!fs.existsSync(p)) throw new Error(`Arquivo de respostas não encontrado: ${p}`);
